@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Repo Assistant · 系统架构</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f8fafc;
+    --surface-2: #f1f5f9;
+    --text: #0f172a;
+    --text-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --accent: #4f46e5;
+    --accent-soft: #eef2ff;
+    --code-bg: #0f172a;
+    --code-fg: #e2e8f0;
+    --code-comment: #94a3b8;
+    --success: #059669;
+    --success-soft: #ecfdf5;
+    --warning: #d97706;
+    --warning-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    max-width: 1280px;
+    margin: 0 auto;
+  }
+
+  /* ---------- 侧栏 ---------- */
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+    padding: 32px 20px;
+    background: var(--surface);
+  }
+
+  .brand {
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 20px;
+  }
+  .brand-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    color: var(--accent);
+    text-transform: uppercase;
+  }
+  .brand-sub {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text);
+    margin-top: 4px;
+  }
+
+  .toc {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 14px;
+  }
+  .toc a {
+    color: var(--text-muted);
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: 6px;
+    transition: all 0.15s;
+    border-left: 2px solid transparent;
+  }
+  .toc a:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+  .toc a.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-left-color: var(--accent);
+    font-weight: 500;
+  }
+  .toc a.sub {
+    padding-left: 24px;
+    font-size: 13px;
+  }
+
+  /* ---------- 主内容 ---------- */
+  .content {
+    padding: 48px 56px 96px;
+    max-width: 900px;
+    min-width: 0;
+  }
+
+  .hero {
+    padding: 20px 0 32px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 32px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 999px;
+  }
+  .hero h1 {
+    font-size: 42px;
+    line-height: 1.15;
+    margin: 16px 0 8px;
+    letter-spacing: -0.02em;
+  }
+  .hero-sub {
+    font-size: 17px;
+    color: var(--text-muted);
+    margin: 0;
+  }
+
+  h2 {
+    font-size: 26px;
+    letter-spacing: -0.01em;
+    margin: 56px 0 20px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  h3 {
+    font-size: 20px;
+    margin: 36px 0 14px;
+  }
+  h4 {
+    font-size: 16px;
+    margin: 24px 0 10px;
+    color: var(--text);
+  }
+
+  p { margin: 12px 0; }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  strong { font-weight: 700; color: var(--text); }
+  em { color: var(--text-muted); font-style: italic; }
+
+  ul, ol { padding-left: 22px; margin: 12px 0; }
+  li { margin: 6px 0; }
+  li::marker { color: var(--text-muted); }
+
+  /* 代码 */
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.88em;
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+
+  pre {
+    background: var(--code-bg);
+    color: var(--code-fg);
+    padding: 18px 20px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    margin: 16px 0;
+    box-shadow: var(--shadow);
+  }
+  pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    border: none;
+    font-size: inherit;
+  }
+
+  /* 表格 */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 16px 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  th, td {
+    padding: 12px 16px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface);
+    font-weight: 600;
+    color: var(--text);
+    font-size: 13px;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: var(--surface); }
+
+  /* 调用框 */
+  .callout {
+    border-left: 4px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 16px 20px;
+    border-radius: 6px;
+    margin: 20px 0;
+  }
+  .callout h3, .callout h4 {
+    margin-top: 0;
+    color: var(--accent);
+  }
+  .callout p:first-of-type { margin-top: 0; }
+  .callout p:last-child { margin-bottom: 0; }
+
+  .callout-purpose {
+    background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+    border-left-color: var(--accent);
+  }
+
+  .callout-warning {
+    background: var(--warning-soft);
+    border-left-color: var(--warning);
+  }
+  .callout-warning h3, .callout-warning h4 { color: var(--warning); }
+
+  .callout-decision {
+    background: var(--success-soft);
+    border-left-color: var(--success);
+  }
+  .callout-decision h4 { color: var(--success); }
+
+  .callout-ai {
+    background: var(--purple-soft);
+    border-left-color: var(--purple);
+  }
+  .callout-ai h3, .callout-ai h4 { color: var(--purple); }
+
+  /* 拒绝列表 */
+  .no-list li {
+    color: var(--danger);
+    list-style: none;
+    padding-left: 24px;
+    position: relative;
+  }
+  .no-list li::before {
+    content: "✗";
+    position: absolute;
+    left: 0;
+    font-weight: 700;
+  }
+
+  hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 40px 0;
+  }
+
+  /* 分节锚 */
+  h2, h3 { scroll-margin-top: 24px; }
+
+  /* 顶部菜单按钮（移动端） */
+  .menu-toggle {
+    display: none;
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 100;
+    width: 44px;
+    height: 44px;
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 22px;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.3);
+  }
+
+  /* 响应式 */
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 100vh;
+      z-index: 90;
+      transform: translateX(-100%);
+      transition: transform 0.25s;
+      width: 280px;
+    }
+    .sidebar.open { transform: translateX(0); }
+    .menu-toggle { display: block; }
+    .content { padding: 32px 20px 80px; }
+    .hero h1 { font-size: 30px; }
+    h2 { font-size: 22px; }
+    h3 { font-size: 18px; }
+  }
+
+  /* 特殊：架构图 */
+  .diagram {
+    background: var(--code-bg);
+    color: var(--code-fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.55;
+    padding: 20px;
+    border-radius: 10px;
+    overflow-x: auto;
+    white-space: pre;
+    margin: 20px 0;
+    box-shadow: var(--shadow);
+  }
+</style>
+</head>
+<body>
+
+<button class="menu-toggle" id="menuToggle" aria-label="切换目录">☰</button>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-title">Architecture</div>
+      <div class="brand-sub">Repo Assistant</div>
+    </div>
+    <nav class="toc" id="toc">
+      <a href="#purpose">本文档的作用</a>
+      <a href="#s1">一、系统定位</a>
+      <a href="#s2">二、总体架构</a>
+      <a href="#s3">三、技术栈选型理由</a>
+      <a href="#s4">四、数据模型</a>
+      <a href="#s5">五、核心工作流</a>
+      <a href="#s5-1" class="sub">5.1 添加一个 Repo</a>
+      <a href="#s5-2" class="sub">5.2 同步与增量分析</a>
+      <a href="#s5-3" class="sub">5.3 架构地图渲染</a>
+      <a href="#s5-4" class="sub">5.4 Agent 工作流</a>
+      <a href="#s6">六、目录结构与职责</a>
+      <a href="#s7">七、设计决策与权衡</a>
+      <a href="#s8">八、AI 助手工作指引</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <header class="hero">
+      <span class="pill">系统架构 · ARCHITECTURE</span>
+      <h1>Repo Assistant</h1>
+      <p class="hero-sub">本地代码仓库跟进与分析工具 · 一份人与 AI 共用的架构说明</p>
+    </header>
+
+    <!-- 本文档作用 -->
+    <section id="purpose" class="callout callout-purpose">
+      <h3>📖 本文档的作用</h3>
+      <p>这是 Repo Assistant 的系统架构说明，同时服务于两类读者：</p>
+      <ul>
+        <li><strong>人</strong>：新贡献者读完这一页，能理解系统边界、数据流、关键设计决策。</li>
+        <li><strong>AI 助手</strong>（Claude Code / Cursor / 其他 coding agent）：读完这一页，能在不阅读全部源码的前提下，回答"某个功能应该改哪一层""为什么用 A 而不是 B""增加新特性需要动哪些模块"这类结构性问题。</li>
+      </ul>
+      <p>如果你正在给这个项目写代码，<strong>先读完这个文档再动手</strong>。如果你的改动会打破本文档描述的分层或约束，请同步更新本文档。</p>
+    </section>
+
+    <!-- §1 -->
+    <section id="s1">
+      <h2>一、系统定位</h2>
+      <p>Repo Assistant 解决三个具体问题：</p>
+      <ol>
+        <li><strong>理解一个陌生仓库的架构</strong>（一次性、深度分析）</li>
+        <li><strong>跟进一个熟悉仓库的迭代</strong>（周期性、增量分析）</li>
+        <li><strong>在已理解的仓库上驱动 code agent 完成任务</strong>（Claude Code / Codex / OpenCode 等 CLI）</li>
+      </ol>
+      <p>它不是：</p>
+      <ul class="no-list">
+        <li>通用代码搜索工具（Sourcegraph 那种）</li>
+        <li>代码托管平台（GitHub/GitLab 那种）</li>
+        <li>CI/CD 工具</li>
+        <li>Agent 凭证/账号管理系统（认证由用户自己配好 CLI，本工具只调用命令）</li>
+      </ul>
+      <p>它是一个"读代码 + 看变化 + 派 agent 干活"的本地工作台，服务单人使用。</p>
+    </section>
+
+    <!-- §2 -->
+    <section id="s2">
+      <h2>二、总体架构</h2>
+<div class="diagram">┌─────────────────────────────────────────────────────────────┐
+│                     Web UI (Next.js)                        │
+│  Repo · 架构地图 · 模块画像 · 同步面板 · 时间线 · Agent 面板 │
+└─────────────────────────────────────────────────────────────┘
+                             │  HTTP / JSON · SSE
+┌─────────────────────────────────────────────────────────────┐
+│                   API Layer (FastAPI)                       │
+│           REST 路由 · SSE 流 · 请求校验 · 任务编排          │
+└─────────────────────────────────────────────────────────────┘
+      │              │              │                 │
+      ▼              ▼              ▼                 ▼
+┌───────────┐ ┌────────────┐ ┌───────────────┐ ┌──────────────┐
+│Git Service│ │  Analyzer  │ │ Agent Service │ │   Storage    │
+│───────────│ │────────────│ │───────────────│ │──────────────│
+│ GitPython │ │tree-sitter │ │ subprocess    │ │ SQLite (元)  │
+│ fetch/pull│ │多语言 AST  │ │ cwd = 本地    │ │ LanceDB (向) │
+│ diff/log  │ │依赖抽取    │ │  代码仓库根   │ │              │
+│ status    │ │Claude API  │ │ Claude Code   │ │              │
+│ reset     │ │语义总结    │ │ Codex         │ │              │
+│           │ │            │ │ OpenCode      │ │              │
+└───────────┘ └────────────┘ └───────────────┘ └──────────────┘</div>
+
+      <h4>分层原则</h4>
+      <ul>
+        <li>API 层只做"请求 → 服务调用 → 响应组装"，不含业务逻辑</li>
+        <li>Git / Analyzer / Agent / Storage 四个服务彼此正交，通过服务对象注入依赖</li>
+        <li><strong>LLM 分析</strong>（Claude API 直连）<strong>只</strong>在 Analyzer 层</li>
+        <li><strong>Agent 调用</strong>（通过 CLI 子进程）<strong>只</strong>在 Agent Service 层，<strong>不复用</strong> Analyzer 的 Claude 连接</li>
+        <li><strong>Agent 命令的工作目录（cwd）永远等于本地代码仓库根目录</strong>（不使用 git worktree 隔离，见 §7.8）</li>
+        <li>本工具<strong>不管理任何 API 凭证</strong>：Agent 层依赖用户已在本机配好的 CLI（<code>claude</code> / <code>codex</code> / <code>opencode</code>）</li>
+      </ul>
+    </section>
+
+    <!-- §3 -->
+    <section id="s3">
+      <h2>三、技术栈选型理由</h2>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>选型</th><th>为什么</th></tr></thead>
+        <tbody>
+          <tr><td><strong>FastAPI (Python)</strong></td><td>tree-sitter / GitPython / anthropic SDK 在 Python 生态最成熟；异步支持够用</td></tr>
+          <tr><td><strong>tree-sitter</strong></td><td>多语言 AST 事实标准，比 LSP 轻，比正则准，增量解析支持好</td></tr>
+          <tr><td><strong>Claude API</strong></td><td>语义总结/命名意图理解是本项目最关键的差异化能力</td></tr>
+          <tr><td><strong>SQLite</strong></td><td>单文件本地存储，零运维；查询能力足够支撑当前数据模型</td></tr>
+          <tr><td><strong>LanceDB</strong></td><td>嵌入式向量库，无需单独进程，比 Chroma 更轻</td></tr>
+          <tr><td><strong>Next.js + shadcn/ui</strong></td><td>前端首选组合，shadcn 组件可复制可改，不锁死</td></tr>
+          <tr><td><strong>React Flow</strong></td><td>力导向图与自定义节点渲染是刚需，React Flow 生态最成熟</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <h4>明确拒绝的选项</h4>
+      <ul class="no-list">
+        <li>后端用 Node.js —— tree-sitter Node 绑定不如 Python 稳</li>
+        <li>数据库用 Postgres —— 单人本地工具用 Postgres 是过度设计</li>
+        <li>前端用 Vite 单页 —— Next.js 的 App Router + Server Actions 在本地开发体验更好</li>
+      </ul>
+    </section>
+
+    <!-- §4 -->
+    <section id="s4">
+      <h2>四、数据模型</h2>
+      <p>SQLite 中的核心表（简化描述）：</p>
+<pre><code>repos
+  id, name, path, default_branch,
+  last_synced_at, last_synced_sha,
+  created_at
+
+files
+  id, repo_id, path, lang,
+  ast_summary,        -- tree-sitter 抽出的结构摘要（JSON）
+  llm_description,    -- Claude 生成的文件说明（可为空，按需生成）
+  last_analyzed_sha,  -- 上次分析时该文件所在的 commit
+  updated_at
+
+modules
+  id, repo_id, name, path_prefix,
+  file_ids,           -- 属于该模块的文件
+  llm_description,    -- 模块画像："这块干什么/对外接口/关键抽象"
+  updated_at
+
+dependencies
+  id, repo_id, from_file_id, to_file_id,
+  kind                -- 'import' | 'call' | 'inherit'
+
+sync_history        -- 迭代跟进的核心表，UI 时间线的数据源
+  id, repo_id,
+  from_sha, to_sha,
+  changed_files,      -- JSON 数组
+  commit_count,
+  llm_summary,        -- 本次迭代的自然语言摘要
+  source,             -- 'manual_sync' | 'agent_session'
+  agent_session_id,   -- 若来自 agent，指向 agent_sessions
+  synced_at
+
+agent_sessions      -- Agent 任务会话（每点一次"运行"是一条记录）
+  id, repo_id,
+  agent_id,           -- 'claude' | 'codex' | 'opencode' | 自定义 id
+  task,               -- 用户输入的任务描述
+  cwd,                -- 命令执行的工作目录，**永远等于 repos.path**（本地代码仓库根目录）
+                      -- 冗余存储便于回溯（若用户改了 repo.path，历史记录仍准确）
+  status,             -- 'running' | 'succeeded' | 'failed' | 'cancelled'
+  base_sha,           -- 会话启动时的 HEAD
+  final_sha,          -- accept 后的新 HEAD（未 accept 时为空）
+  started_at, ended_at
+
+agent_events        -- Agent 执行过程的事件流（用于回放和审计）
+  id, session_id, seq,
+  type,               -- 'text' | 'tool_use' | 'tool_result' | 'diff' | 'finish' | 'error'
+  payload,            -- JSON
+  timestamp</code></pre>
+      <p>LanceDB 中存<strong>文件级 embedding</strong>，用于"语义搜代码"场景（如"哪里处理登录"）。</p>
+      <p><strong>Agent 配置不存 DB</strong>，走配置文件 <code>server/config/agents.yaml</code>（见 §5.4）。</p>
+    </section>
+
+    <!-- §5 -->
+    <section id="s5">
+      <h2>五、核心工作流</h2>
+
+      <section id="s5-1">
+        <h3>5.1 添加一个 Repo（首次分析）</h3>
+<pre><code>用户输入路径 → 校验是否 git 仓库
+             → 建 repos 记录
+             → 遍历所有文件，tree-sitter 解析 → 写 files 表
+             → 抽取依赖 → 写 dependencies 表
+             → 聚类推断模块 → 写 modules 表
+             → （异步）Claude 批量生成 files.llm_description
+             → 记录 last_synced_sha = HEAD
+             → 返回 repo_id</code></pre>
+        <p>首次分析是<strong>全量</strong>的，因此耗时最长。UI 上以流式进度展示。</p>
+      </section>
+
+      <section id="s5-2">
+        <h3>5.2 同步与增量分析（两步走）</h3>
+        <p>这是本项目的核心交互，<strong>必须保持两步</strong>（不要自动合并）：</p>
+<pre><code>[第一步] 用户点击"检查更新"
+  → GET /repos/{id}/check-updates
+  → 后端: git fetch (不 pull)
+  → 计算 origin/{branch} 与 last_synced_sha 之间的 commit 差集
+  → 返回: { new_commits: N, commits: [...], diverged: bool }
+
+  UI 展示: "有 N 个新 commit，其中 X 修改了核心模块"
+          [同步并分析] [仅拉取] [取消]
+
+[第二步] 用户点击"同步并分析"
+  → POST /repos/{id}/sync
+  → 后端流程:
+    1. git pull（快进合并；有冲突则失败并展示）
+    2. diff last_synced_sha..HEAD --name-only → 变更文件列表
+    3. 只对变更文件重跑 tree-sitter + 更新 files 表
+    4. 重算受影响的 dependencies
+    5. Claude 分析本次 commits → 生成 llm_summary
+    6. 写入 sync_history 一条新记录
+    7. 更新 repos.last_synced_at / last_synced_sha
+  → 流式返回进度
+  → UI 弹卡片展示本次迭代摘要</code></pre>
+        <div class="callout callout-warning">
+          <h4>⚠️ 关键设计约束</h4>
+          <ul>
+            <li><strong>绝不自动同步。</strong>所有拉取动作都由用户按钮触发。</li>
+            <li><strong>增量优先。</strong>除非用户显式触发"重新全量分析"，同步只处理变更文件。</li>
+            <li><strong>可失败可重试。</strong>同步中任何一步失败，<code>sync_history</code> 不写入，<code>last_synced_sha</code> 不更新，下次点同步可以从原点重来。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="s5-3">
+        <h3>5.3 架构地图渲染</h3>
+<pre><code>GET /repos/{id}/graph?level=module|file
+  → 从 dependencies + modules/files 组装图结构
+  → 返回 React Flow 可直接消费的 { nodes, edges }</code></pre>
+        <p>节点大小 = 该文件/模块的 churn（<code>git log --numstat</code> 累计改动行数）→ 热点自然凸显。</p>
+      </section>
+
+      <section id="s5-4">
+        <h3>5.4 Agent 工作流（Claude Code / Codex / OpenCode）</h3>
+        <div class="callout callout-decision">
+          <h4>核心哲学</h4>
+          <p><strong>本工具不管理任何 API 凭证</strong>。用户必须先在本机把 <code>claude</code> / <code>codex</code> / <code>opencode</code> 这些 CLI 配好（登录、API key、订阅等），本工具只负责"用什么命令行调用它们"。</p>
+        </div>
+
+        <h4>5.4.1 Agent 配置（<code>server/config/agents.yaml</code>）</h4>
+<pre><code>agents:
+  - id: claude
+    display_name: Claude Code
+    command: claude
+    args: ["-p", "{task}", "--output-format", "stream-json", "--verbose"]
+    parser: claude_stream_json
+
+  - id: codex
+    display_name: Codex
+    command: codex
+    args: ["exec", "{task}"]
+    parser: codex_text
+
+  - id: opencode
+    display_name: OpenCode
+    command: opencode
+    args: ["run", "{task}"]
+    parser: opencode_text</code></pre>
+        <ul>
+          <li>用户可通过 UI 修改 <code>command</code>（换绝对路径 / 指向 wrapper 脚本）和 <code>args</code>（加 <code>--model</code> 等参数）</li>
+          <li><code>parser</code> 与 agent 类型强绑定，<strong>不允许</strong>用户修改</li>
+          <li>用户可添加"自定义"条目，只要能指定 <code>command</code> + <code>args_template</code> + 选择一个内置 parser</li>
+        </ul>
+
+        <h4>5.4.2 会话生命周期</h4>
+        <div class="callout callout-warning">
+          <p><strong>核心约束：命令的 <code>cwd</code> 永远等于本地代码仓库根目录</strong>（<code>repos.path</code>）。不使用 git worktree 隔离，理由见 §7.8。</p>
+        </div>
+<pre><code>[启动]
+POST /repos/{id}/agent-sessions
+  body: { agent_id, task, context_options }
+  →  1. 前置检查：git status 必须干净（无未提交/未追踪变更）
+        - 不干净 → 返回 409，UI 提示"请先 commit 或 stash 你的变更"
+     2. 在 repo 根目录生成 .repo-assistant/CONTEXT.md
+        （含 ARCHITECTURE.md 摘要 + 涉及模块画像 + 相关文件 ast_summary）
+     3. 写入 agent_sessions 记录，status=running, base_sha=当前 HEAD, cwd=repo.path
+     4. 启动子进程:
+          subprocess.Popen(command + args_with_task,
+                           cwd=repo.path,          ← 本地代码仓库根目录
+                           env=os.environ.copy())  ← 继承用户环境（凭证等）
+     5. 返回 session_id
+
+[流式观察]
+GET /agent-sessions/{id}/stream   (SSE)
+  → 后端持续读子进程 stdout，逐行喂给 parser
+  → 每个 parser 输出的 Event 写入 agent_events 表，同时通过 SSE 推给前端
+  → 用户可以在 IDE 里实时看到文件被修改（因为 agent 就在主工作区改文件）
+
+[结束]
+子进程退出 → 计算变更:
+  - 退出码 0，git status 有变化 → status=succeeded（等待用户 accept/discard）
+  - 退出码 0，git status 无变化 → status=succeeded（无 diff，直接结束）
+  - 退出码非 0 → status=failed
+
+[取消]
+DELETE /agent-sessions/{id}
+  → SIGTERM → 3s 未退出 → SIGKILL
+  → 进程已产生的部分变更会残留在工作区，走"取消后 review"流程
+
+[采纳]
+POST /agent-sessions/{id}/accept
+  body: { commit_message: string }
+  →  1. 执行 git add -A && git commit -m "{commit_message}"
+     2. 读取新 HEAD → 写入 agent_sessions.final_sha
+     3. 写入 sync_history:
+          source='agent_session',
+          agent_session_id=&lt;id&gt;,
+          from_sha=base_sha,
+          to_sha=final_sha,
+          llm_summary=&lt;会话的 finish event 里的总结&gt;
+     4. 清理 .repo-assistant/CONTEXT.md
+
+[丢弃]
+POST /agent-sessions/{id}/discard
+  ⚠️ 破坏性操作，UI 必须二次确认
+  →  1. 执行 git checkout . && git clean -fd
+     2. 清理 .repo-assistant/CONTEXT.md
+     3. 更新 agent_sessions.status='cancelled'</code></pre>
+
+        <div class="callout callout-warning">
+          <h4>关键约束</h4>
+          <ul>
+            <li><strong>强制干净工作区</strong>：agent 启动前 <code>git status</code> 必须无任何变更，否则拒绝启动。这样 agent 结束后 <code>git diff</code> 就是纯 agent 产物，review 无歧义。</li>
+            <li><strong>cwd = 本地代码仓库根</strong>：agent 修改直接可见，用户在 IDE 里能实时看到；也符合这些 CLI 平常的使用方式。</li>
+            <li><strong>必须两步走</strong>：agent 完成 → 用户 review diff → 显式 accept/discard，与 §5.2 的同步哲学一致。</li>
+            <li><strong>不自动 commit</strong>：即使 accept，commit message 也由用户确认。</li>
+            <li><strong>discard 是破坏性的</strong>：会执行 <code>git checkout . && git clean -fd</code>，UI 必须二次确认，且提示"未追踪的新文件也会被删除"。</li>
+          </ul>
+        </div>
+
+        <h4>5.4.3 统一 Event Schema</h4>
+        <p>所有 parser 归一化到同一个 Event schema（对齐 Claude Code 的 stream-json）：</p>
+<pre><code>Event =
+  | { type: "text",        content: str }
+  | { type: "tool_use",    tool: str, input: dict }
+  | { type: "tool_result", tool: str, output: str, is_error: bool }
+  | { type: "diff",        file: str, patch: str }       # 后端 diff 生成
+  | { type: "finish",      status: "ok" | "error", cost_usd?: float }
+  | { type: "error",       message: str }</code></pre>
+        <p>Claude Code 直接吃 JSON Lines；Codex / OpenCode 的 parser 做正则/启发式识别。</p>
+
+        <h4>5.4.4 Context 注入（跨 agent 统一机制）</h4>
+        <p><strong>不依赖各家 CLI 的 system prompt 机制</strong>（它们参数不统一）。做法：</p>
+        <ol>
+          <li>会话启动时在<strong>本地代码仓库根目录</strong>生成 <code>.repo-assistant/CONTEXT.md</code></li>
+          <li>将该文件路径追加到用户任务前缀：<code>请先阅读 .repo-assistant/CONTEXT.md 了解项目架构，然后：{task}</code></li>
+          <li><code>CONTEXT.md</code> 内容由用户在 UI 上勾选（架构摘要 / 特定模块画像 / 最近 sync 摘要）</li>
+          <li>会话结束（accept/discard）时自动清理该文件；建议将 <code>.repo-assistant/</code> 加入项目 <code>.gitignore</code></li>
+        </ol>
+      </section>
+    </section>
+
+    <!-- §6 -->
+    <section id="s6">
+      <h2>六、目录结构与职责</h2>
+<pre><code>server/app/
+├── api/                    # HTTP 层，薄
+│   ├── repos.py            # /repos CRUD + /check-updates + /sync
+│   ├── graph.py            # /graph, /modules, /files
+│   └── agents.py           # /agent-sessions POST/GET/DELETE + SSE stream
+├── git/                    # 所有 git 操作在这里
+│   ├── service.py          # fetch/pull/diff/log/status/reset 的高层封装
+│   └── models.py           # CommitInfo 等 dataclass
+├── analyzer/               # 所有代码/语义分析在这里
+│   ├── parser.py           # tree-sitter 封装
+│   ├── deps.py             # 依赖抽取
+│   ├── modules.py          # 模块聚类
+│   └── llm.py              # Claude 调用（唯一 anthropic SDK 使用点）
+├── agents/                 # Agent CLI 集成层
+│   ├── config.py           # 读取 agents.yaml
+│   ├── base.py             # AgentRunner 抽象 + 统一 Event schema
+│   ├── runner.py           # 通用子进程执行器（三家共用）
+│   ├── parsers/            # 输出解析器
+│   │   ├── claude.py       # claude_stream_json parser
+│   │   ├── codex.py        # codex_text parser
+│   │   └── opencode.py     # opencode_text parser
+│   ├── session.py          # SessionManager：进程注册表 + 生命周期（cwd=repo.path）
+│   └── context.py          # 生成 .repo-assistant/CONTEXT.md
+├── store/                  # 存储层
+│   ├── db.py               # SQLite session/models（SQLAlchemy）
+│   └── vectors.py          # LanceDB 封装
+├── config/
+│   └── agents.yaml         # Agent 命令行配置（用户可编辑）
+└── main.py                 # FastAPI app + 依赖注入
+
+web/
+├── app/                    # Next.js App Router
+│   ├── page.tsx            # Repo 列表
+│   └── repos/[id]/         # Repo 详情（架构图/模块/时间线/agent 四个 tab）
+├── components/
+│   ├── ui/                 # shadcn 生成的原子组件
+│   ├── graph/              # React Flow 定制节点
+│   ├── sync/               # 同步面板（两步流程 UI）
+│   └── agent/              # Agent 面板：任务输入 / 事件流 / diff review
+└── lib/
+    ├── api.ts              # 后端 API client
+    ├── sse.ts              # SSE 订阅工具
+    └── hooks/              # useRepos, useSyncStatus, useAgentSession 等</code></pre>
+
+      <h4>新增功能时的定位速查</h4>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>想加什么</th><th>改哪里</th></tr></thead>
+        <tbody>
+          <tr><td>新增一种代码语言支持</td><td><code>analyzer/parser.py</code> 注册 tree-sitter grammar</td></tr>
+          <tr><td>新增一种依赖类型</td><td><code>analyzer/deps.py</code> + <code>dependencies.kind</code> 枚举</td></tr>
+          <tr><td>修改同步流程</td><td><code>api/repos.py</code> 的 sync 端点 + <code>git/service.py</code></td></tr>
+          <tr><td>修改架构图渲染</td><td><code>web/components/graph/</code></td></tr>
+          <tr><td>新增 LLM prompt</td><td><code>analyzer/llm.py</code>，<strong>不要</strong>在 API 层直接调 Claude</td></tr>
+          <tr><td><strong>新增一个 code agent</strong></td><td>在 <code>agents.yaml</code> 加条目；如输出格式新，加 <code>agents/parsers/xxx.py</code></td></tr>
+          <tr><td><strong>修改 agent 会话生命周期</strong></td><td><code>agents/session.py</code> + <code>api/agents.py</code></td></tr>
+          <tr><td><strong>修改 Context 注入内容</strong></td><td><code>agents/context.py</code>（只改这里，不改 runner）</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <!-- §7 -->
+    <section id="s7">
+      <h2>七、关键设计决策与权衡</h2>
+
+      <div class="callout callout-decision">
+        <h4>7.1 为什么不自动同步</h4>
+        <p>自动 poll git 有三个问题：本地开发环境常关机、拉取会污染工作区、对私有仓库需常驻凭证。<strong>手动同步 + 显式二次确认</strong>是最省心的模型，也让"这次同步花了多少 token"变得可预测。</p>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.2 为什么静态分析先行、LLM 按需触发</h4>
+        <ul>
+          <li><strong>静态分析</strong>（tree-sitter）：确定性、免费、快，适合做基础事实层（哪些文件依赖哪些文件）。</li>
+          <li><strong>LLM 分析</strong>（Claude）：昂贵、有延迟、有幻觉，只用于"语义层"（这个模块干什么）。</li>
+        </ul>
+        <p>首次添加 repo 时对<strong>每个文件</strong>跑 tree-sitter，但<strong>只对模块级</strong>跑 LLM，文件级 <code>llm_description</code> 采用<strong>懒加载</strong>——用户点开某个文件才生成。</p>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.3 为什么 sync_history 是独立表而不是从 git log 现算</h4>
+        <ul>
+          <li><code>sync_history</code> 记录的是<strong>用户视角</strong>的迭代节奏（每次点同步 = 一个节点），不是 git 的 commit 节奏</li>
+          <li>存了 <code>llm_summary</code>，重放时无需重算</li>
+          <li>UI 时间线可以直接 SQL 查询，不用每次跑 <code>git log</code></li>
+        </ul>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.4 关于并发与任务队列</h4>
+        <p><strong>当前不引入 Celery / RQ / arq</strong>。单用户单机场景下：</p>
+        <ul>
+          <li>短任务（&lt;5s）：直接同步返回</li>
+          <li>长任务（首次分析、同步、agent 会话）：FastAPI <code>BackgroundTasks</code> + 状态查询端点 + SSE 流</li>
+        </ul>
+        <p>若后续要跑跨 repo 批量分析，再引入 arq（redis-based）。</p>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.5 为什么 agent 走 CLI 子进程，而不是各家 SDK</h4>
+        <p>三家 agent 都有 Python/TS SDK（Claude Agent SDK、openai-agents、Kilo/OpenCode SDK），但：</p>
+        <ol>
+          <li><strong>SDK 版本差异大，接口不统一</strong> —— 每家事件模型不同，我们仍需要一个归一层，SDK 只是把 subprocess 换成 python 对象</li>
+          <li><strong>CLI 是每家的一等公民</strong> —— 功能最全、更新最勤、认证已由用户配好</li>
+          <li><strong>凭证问题不用碰</strong> —— 用户跑通了 <code>claude</code>，我们也就跑通了；SDK 集成需要从 UI 收集 API key，是本项目明确拒绝的范围</li>
+          <li><strong>可扩展性最好</strong> —— 任何"能从命令行跑"的东西都能接入</li>
+        </ol>
+        <p>代价是 stdout 解析需要三个 parser，但每个 &lt;50 行，且<strong>只依赖各家 CLI 稳定的公开输出</strong>，不脆弱。</p>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.6 为什么不管理 API 凭证</h4>
+        <ul>
+          <li><strong>本地工具存 API key 是安全反模式</strong> —— SQLite 明文/弱加密都不合格</li>
+          <li><strong>用户必然已经配好 CLI 才会安装本工具</strong> —— 重复配置徒增摩擦</li>
+          <li><strong>责任边界清晰</strong> —— 认证问题永远指向"你的 CLI 能不能跑"，不是本工具的 bug</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.7 为什么 agent 变更也进 sync_history</h4>
+        <p><code>sync_history</code> 是"这个 repo 迭代节奏"的唯一事实源。人工 commit 和 agent 生成的 commit 在结果上是等价的，差别只在 <code>source</code> 字段。这样：</p>
+        <ul>
+          <li>时间线 UI 一个数据源，agent/人工混合展示</li>
+          <li>"本周变更"这类摘要能同时覆盖两类来源</li>
+          <li>未来做"agent 贡献占比"统计天然免费</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-decision">
+        <h4>7.8 为什么 agent 直接在本地代码仓库根目录执行，不用 git worktree</h4>
+        <p>一开始考虑过 worktree 隔离（每个会话独占一个 worktree），但对<strong>单人本地工具</strong>过度：</p>
+        <ol>
+          <li><strong>符合 CLI 平常的使用方式</strong> —— <code>claude</code> / <code>codex</code> / <code>opencode</code> 设计上就是在项目根目录跑的。放到 worktree 里改文件，用户在 IDE 里看不到实时变化，体验割裂。</li>
+          <li><strong>单人单机不需要并行</strong> —— 真实使用中不会同时跑 3 个 agent 在同一个 repo 上。串行执行 + 干净工作区检查已经够用。</li>
+          <li><strong>Review 更自然</strong> —— agent 完成后，用户直接在 IDE 的 Source Control 面板里看 diff 就行。</li>
+          <li><strong>失败恢复简单</strong> —— <code>git checkout . && git clean -fd</code> 一行到位。</li>
+          <li><strong>CLI 生成的文件权限/路径都自然正确</strong> —— 无需处理 worktree 与主工作区间的符号链接、hook 差异等边缘情况。</li>
+        </ol>
+        <p>代价是<strong>必须强制干净工作区</strong>：agent 启动前 <code>git status</code> 有任何未提交/未追踪变更，直接拒绝启动。</p>
+        <p><em>未来演进空间</em>：如果确实出现"想并行跑多个 agent"的场景，可以再引入 worktree 作为<strong>可选</strong>模式（配置项开关），但默认仍走直接执行。</p>
+      </div>
+    </section>
+
+    <!-- §8 -->
+    <section id="s8">
+      <h2>八、AI 助手工作指引</h2>
+      <div class="callout callout-ai">
+        <h3>🤖 如果你是一个 AI 助手正在给本项目写代码</h3>
+        <ol>
+          <li><strong>先读本文档。</strong>改动前理解分层原则和数据模型。</li>
+          <li><strong>尊重分层</strong>：
+            <ul>
+              <li>LLM 直连（Anthropic SDK）只在 <code>analyzer/llm.py</code></li>
+              <li>git 操作只在 <code>git/service.py</code></li>
+              <li>agent CLI 调用只在 <code>agents/</code> 目录下，<strong>不要</strong>在 analyzer 或 api 层 subprocess.Popen 一个 <code>claude</code></li>
+              <li>UI 不直连任何 LLM 或 agent CLI</li>
+            </ul>
+          </li>
+          <li><strong>同步逻辑改动要慎重</strong>：<code>sync_history</code> 表的写入时机、<code>last_synced_sha</code> 的更新时机是事务边界，改错会导致下次同步 diff 错乱。</li>
+          <li><strong>不要引入自动化触发器</strong>（cron、fs watcher、webhook）—— 见 §7.1。</li>
+          <li><strong>不要引入 API 凭证管理</strong>（不加 key 输入框、不加 encrypted_credentials 表）—— 见 §7.6。</li>
+          <li><strong>Agent 会话的 <code>cwd</code> 必须等于 <code>repos.path</code></strong>：即本地代码仓库根目录。<strong>不要</strong>引入 git worktree、临时目录、<code>/tmp</code> 之类的隔离层。见 §7.8。</li>
+          <li><strong>Agent 启动前必须校验 <code>git status</code> 干净</strong>：任何未提交/未追踪变更都要拒绝启动，返回 409。</li>
+          <li><strong>Agent 变更必须两步走</strong>：agent 完成 → 用户 review diff → 显式 accept 或 discard，不自动 apply。</li>
+          <li><strong>改动完成后更新本文档</strong>：如果你新增了一层、修改了数据模型、变更了核心流程、加了新决策，请同步修订对应章节（并同步这份 HTML 版本）。</li>
+        </ol>
+      </div>
+    </section>
+
+    <hr>
+    <p style="text-align: center; color: var(--text-muted); font-size: 13px;">
+      本页由 <code>ARCHITECTURE.md</code> 渲染 · 修改架构时请同步更新两份文件
+    </p>
+  </main>
+</div>
+
+<script>
+  // TOC 高亮当前区块
+  const tocLinks = document.querySelectorAll('#toc a');
+  const sections = Array.from(tocLinks).map(a => {
+    const id = a.getAttribute('href').slice(1);
+    return { link: a, el: document.getElementById(id) };
+  }).filter(s => s.el);
+
+  function updateActiveToc() {
+    const scrollTop = window.scrollY + 100;
+    let current = sections[0];
+    for (const s of sections) {
+      if (s.el.offsetTop <= scrollTop) current = s;
+    }
+    tocLinks.forEach(a => a.classList.remove('active'));
+    if (current) current.link.classList.add('active');
+  }
+  window.addEventListener('scroll', updateActiveToc, { passive: true });
+  updateActiveToc();
+
+  // 移动端菜单
+  const toggle = document.getElementById('menuToggle');
+  const sidebar = document.getElementById('sidebar');
+  toggle.addEventListener('click', () => {
+    sidebar.classList.toggle('open');
+    toggle.textContent = sidebar.classList.contains('open') ? '×' : '☰';
+  });
+  tocLinks.forEach(a => a.addEventListener('click', () => {
+    if (window.innerWidth <= 900) {
+      sidebar.classList.remove('open');
+      toggle.textContent = '☰';
+    }
+  }));
+</script>
+
+</body>
+</html>

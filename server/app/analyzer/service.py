@@ -1,0 +1,300 @@
+"""Analysis orchestration: run agent → parse JSON → persist RepoAnalysis.
+
+Flow:
+  1. Caller invokes `start_analysis(db, repo, agent)`.
+  2. We create a RepoAnalysis row (status=running) and an agent session with
+     a fixed analysis prompt.
+  3. A background task waits for the session to finish, extracts JSON from
+     the events, and updates the analysis row.
+  4. If the agent produced any file changes (it shouldn't for read-only
+     analysis, but we cannot trust that), we discard them.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime
+
+from sqlalchemy.orm import Session
+
+from app.agents import session as agent_session
+from app.agents.config import AgentConfig
+from app.analyzer.prompts import render_analysis_prompt
+from app.git import service as git_svc
+from app.store.db import AgentEvent, AgentSession, Repo, RepoAnalysis, SessionLocal
+
+logger = logging.getLogger(__name__)
+
+
+ANALYSIS_TAG_RE = re.compile(r"<ANALYSIS>\s*(.*?)\s*</ANALYSIS>", re.DOTALL)
+
+# Hold strong references to background watcher tasks so they aren't gc'd.
+_pending: set[asyncio.Task] = set()
+
+
+class AnalysisError(RuntimeError):
+    pass
+
+
+async def start_analysis(
+    db: Session,
+    repo: Repo,
+    agent: AgentConfig,
+    sections: list[str] | None = None,
+) -> RepoAnalysis:
+    """Kick off a new analysis. Returns the RepoAnalysis row immediately;
+    the background task will populate it when the agent finishes.
+
+    - `sections=None` → full analysis (domains + concepts + directories + flows)
+    - `sections=["concepts"]` → only regenerate that section. Other sections'
+      values remain visible because `latest_analysis` merges per-section
+      across multiple analysis rows.
+
+    Analysis reads the CURRENT worktree (including uncommitted / untracked
+    files). We snapshot the pre-analysis dirty state and, after the agent
+    finishes, revert only the paths that *became* dirty during analysis —
+    preserving the user's WIP.
+    """
+    try:
+        head = git_svc.head_sha(repo.path)
+    except git_svc.GitError:
+        head = None
+
+    try:
+        branch = git_svc.current_branch(repo.path)
+    except git_svc.GitError:
+        branch = None
+
+    prior_snapshot = git_svc.dirty_paths_snapshot(repo.path)
+
+    analysis = RepoAnalysis(
+        repo_id=repo.id,
+        analyzed_sha=head,
+        analyzed_branch=branch,
+        agent_id=agent.id,
+        status="running",
+    )
+    db.add(analysis)
+    db.commit()
+    db.refresh(analysis)
+
+    task = render_analysis_prompt(
+        repo_name=repo.name,
+        repo_path=repo.path,
+        default_branch=repo.default_branch,
+        sections=sections,
+    )
+
+    try:
+        session = await agent_session.start_session(
+            db, repo, agent, task, require_clean=False
+        )
+    except Exception as e:  # noqa: BLE001
+        analysis.status = "failed"
+        analysis.error = f"failed to start agent: {e}"
+        analysis.ended_at = datetime.utcnow()
+        db.commit()
+        raise
+
+    analysis.agent_session_id = session.id
+    db.commit()
+
+    # Persist a chat message pair so the analysis run shows up in the chat
+    # history panel and survives refresh.
+    try:
+        from app.chat import history as chat_history
+        section_hint = (
+            f"（{ '、'.join(sections) }）" if sections else ""
+        )
+        chat_history.append_pair(
+            db,
+            repo.id,
+            f"🔍 分析仓库架构{section_hint} · {repo.name}",
+            session.id,
+            kind="analysis",
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to persist analysis chat pair")
+
+    t = asyncio.create_task(
+        _watch_session(analysis.id, session.id, repo.id, prior_snapshot, sections)
+    )
+    _pending.add(t)
+    t.add_done_callback(_pending.discard)
+    return analysis
+
+
+async def _watch_session(
+    analysis_id: str,
+    session_id: str,
+    repo_id: str,
+    prior_snapshot: set[str],
+    sections: list[str] | None,
+) -> None:
+    """Wait for the underlying agent session to finish, then process it."""
+    while True:
+        state = agent_session.get_state(session_id)
+        if state and state.finished:
+            break
+        if state is None:
+            db = SessionLocal()
+            try:
+                s = db.get(AgentSession, session_id)
+                if s and s.status != "running":
+                    break
+            finally:
+                db.close()
+        await asyncio.sleep(0.5)
+
+    await _finalize(analysis_id, session_id, repo_id, prior_snapshot, sections)
+
+
+async def _finalize(
+    analysis_id: str,
+    session_id: str,
+    repo_id: str,
+    prior_snapshot: set[str],
+    sections: list[str] | None,
+) -> None:
+    db = SessionLocal()
+    try:
+        analysis: RepoAnalysis | None = db.get(RepoAnalysis, analysis_id)
+        if not analysis:
+            return
+
+        session = db.get(AgentSession, session_id)
+        repo = db.get(Repo, repo_id)
+        if not session or not repo:
+            analysis.status = "failed"
+            analysis.error = "orphaned analysis"
+            analysis.ended_at = datetime.utcnow()
+            db.commit()
+            return
+
+        events = (
+            db.query(AgentEvent)
+            .filter(AgentEvent.session_id == session_id)
+            .order_by(AgentEvent.seq)
+            .all()
+        )
+        text_blob_parts: list[str] = []
+        for ev in events:
+            payload = ev.payload or {}
+            if ev.type == "text":
+                text_blob_parts.append(payload.get("content", ""))
+            elif ev.type == "finish":
+                msg = payload.get("message") or ""
+                if msg:
+                    text_blob_parts.append(msg)
+        # Concat with NO separator: text events are token-level deltas; adding
+        # a newline between them would break tags like "<ANALYSIS>" that were
+        # split across chunks (e.g. one delta is "<A", the next is "NALYSIS>").
+        text_blob = "".join(text_blob_parts)
+
+        parsed = _extract_analysis_json(text_blob)
+        if parsed is None:
+            analysis.status = "failed"
+            if session.status == "cancelled":
+                analysis.error = "分析已取消"
+            elif session.status == "failed":
+                analysis.error = "agent 会话失败（可能是 CLI 认证/网络问题）"
+            else:
+                analysis.error = "agent 未能输出有效的 <ANALYSIS>...</ANALYSIS> JSON 块"
+            analysis.ended_at = datetime.utcnow()
+            db.commit()
+            _cleanup_working_tree(repo, prior_snapshot)
+            return
+
+        # Only write the sections that were requested (or all sections when
+        # `sections is None`). Unspecified sections stay NULL on this row,
+        # and `latest_analysis` will surface the latest non-null value from
+        # a previous row for those.
+        wanted = set(sections) if sections else {"domains", "concepts", "directories", "flows"}
+        if "domains" in wanted:
+            analysis.domains_json = {
+                "domains": parsed.get("domains", []),
+                "edges": parsed.get("edges", []),
+            }
+        if "concepts" in wanted:
+            analysis.concepts_json = {"concepts": parsed.get("concepts", [])}
+        if "directories" in wanted:
+            analysis.directories_json = {"directories": parsed.get("directories", [])}
+        if "flows" in wanted:
+            analysis.flows_json = {"flows": parsed.get("flows", [])}
+
+        analysis.status = "succeeded" if session.status == "succeeded" else "failed"
+        analysis.error = None if analysis.status == "succeeded" else "agent session failed"
+        analysis.ended_at = datetime.utcnow()
+        db.commit()
+
+        _cleanup_working_tree(repo, prior_snapshot)
+    finally:
+        db.close()
+
+
+def _cleanup_working_tree(repo: Repo, prior_snapshot: set[str]) -> None:
+    """Revert only the changes agent introduced during analysis.
+
+    Files that were already dirty before analysis are left untouched so the
+    user's WIP is preserved. Also removes the CONTEXT.md we wrote (which is
+    gitignored, so the revert step won't catch it).
+    """
+    try:
+        from app.agents.context import clear_context
+        clear_context(repo)
+    except Exception:
+        logger.exception("analysis cleanup: clear_context failed")
+    try:
+        result = git_svc.revert_new_changes(repo.path, prior_snapshot)
+        if result["reverted_tracked"] or result["deleted_untracked"]:
+            logger.info(
+                "analysis cleanup: reverted %d tracked, deleted %d untracked",
+                len(result["reverted_tracked"]),
+                len(result["deleted_untracked"]),
+            )
+    except git_svc.GitError:
+        logger.exception("failed to clean up analysis changes")
+
+
+def _extract_analysis_json(blob: str) -> dict | None:
+    m = ANALYSIS_TAG_RE.search(blob)
+    candidate = m.group(1).strip() if m else None
+    if not candidate:
+        # Fallback: try to find the largest {...} block that parses
+        for candidate in _brace_candidates(blob):
+            try:
+                return json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+        return None
+
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        # Best effort: strip trailing commas and retry
+        cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            return None
+
+
+def _brace_candidates(text: str) -> list[str]:
+    """Yield substrings that look like top-level JSON objects (largest first)."""
+    results: list[str] = []
+    depth = 0
+    start = -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and start != -1:
+                results.append(text[start : i + 1])
+                start = -1
+    results.sort(key=len, reverse=True)
+    return results

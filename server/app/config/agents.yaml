@@ -1,0 +1,13 @@
+agents:
+- id: claude
+  display_name: Claude Code
+  command: source ~/.bashrc && claude -p {task} --model claude-opus-4-7 --output-format stream-json --verbose --include-partial-messages
+  parser: claude_stream_json
+- id: codex
+  display_name: Codex
+  command: codex exec {task}
+  parser: codex_text
+- id: opencode
+  display_name: OpenCode
+  command: opencode run {task}
+  parser: opencode_text
