@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import agents as agents_api
 from app.api import analysis as analysis_api
 from app.api import chat as chat_api
+from app.api import conversations as conversations_api
+from app.api import deep_dive as deep_dive_api
 from app.api import favorites as favorites_api
 from app.api import repos as repos_api
 from app.settings import CORS_ORIGINS
@@ -43,7 +45,9 @@ app.include_router(repos_api.router)
 app.include_router(agents_api.router)
 app.include_router(analysis_api.router)
 app.include_router(chat_api.router)
+app.include_router(conversations_api.router)
 app.include_router(favorites_api.router)
+app.include_router(deep_dive_api.router)
 
 
 @app.get("/health")

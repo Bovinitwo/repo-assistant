@@ -6,10 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { AddRepoDialog } from "@/components/add-repo-dialog";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { formatTime } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { FolderGit2, Plus, Settings } from "lucide-react";
 
 export default function HomePage() {
+  const { t } = useT();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -28,36 +31,39 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
+      <div className="mb-4 flex justify-end">
+        <LanguageSwitcher />
+      </div>
       <header className="mb-8 flex items-end justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-            Repo Assistant
+            {t("landing.eyebrow")}
           </p>
-          <h1 className="mt-1 text-3xl font-bold">代码仓库</h1>
+          <h1 className="mt-1 text-3xl font-bold">{t("landing.title")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            添加本地 git 仓库以跟进迭代、驱动 code agent
+            {t("landing.subtitle")}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Link href="/agents">
             <Button variant="outline">
-              <Settings className="h-4 w-4" /> Agent 设置
+              <Settings className="h-4 w-4" /> {t("landing.agents_button")}
             </Button>
           </Link>
           <Button onClick={() => setDialogOpen(true)}>
-            <Plus className="h-4 w-4" /> 添加仓库
+            <Plus className="h-4 w-4" /> {t("landing.add_button")}
           </Button>
         </div>
       </header>
 
       {loading ? (
-        <p className="text-sm text-muted-foreground">加载中...</p>
+        <p className="text-sm text-muted-foreground">{t("landing.loading")}</p>
       ) : repos.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
             <FolderGit2 className="mb-4 h-10 w-10 text-muted-foreground/60" />
             <p className="text-sm text-muted-foreground">
-              还没有仓库。点击右上角"添加仓库"开始。
+              {t("landing.empty")}
             </p>
           </CardContent>
         </Card>
@@ -75,7 +81,7 @@ export default function HomePage() {
                     {r.path}
                   </p>
                   <p className="mt-3 text-xs text-muted-foreground">
-                    上次同步：{formatTime(r.last_synced_at)}
+                    {t("landing.last_synced")} {formatTime(r.last_synced_at)}
                     {r.last_synced_sha && (
                       <span className="ml-2 font-mono">
                         ({r.last_synced_sha.slice(0, 8)})

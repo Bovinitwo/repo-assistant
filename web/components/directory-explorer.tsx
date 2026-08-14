@@ -3,6 +3,8 @@ import { useMemo, useState } from "react";
 import { DirectoryNode } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DeepDiveSection } from "@/components/deep-dive-section";
+import { useT } from "@/lib/i18n";
 import {
   ChevronRight,
   ChevronDown,
@@ -15,25 +17,26 @@ import {
   MessageCircle,
 } from "lucide-react";
 
-/** Role → color mapping matching architecture layer colors */
+/** Role → color mapping. `match` accepts both Chinese and English tokens so
+ *  it works with either-locale LLM output. */
 const ROLE_STYLES: { match: string[]; badge: string; dot: string }[] = [
   {
-    match: ["接入", "路由", "入口", "web", "前端"],
+    match: ["接入", "路由", "入口", "web", "前端", "gateway", "api", "route", "controller", "http", "frontend"],
     badge: "bg-blue-100 text-blue-800",
     dot: "bg-blue-500",
   },
   {
-    match: ["业务", "引擎", "服务", "编排", "agent", "解析", "分析"],
+    match: ["业务", "引擎", "服务", "编排", "agent", "解析", "分析", "domain", "service", "engine", "orchestr", "parse", "analy"],
     badge: "bg-violet-100 text-violet-800",
     dot: "bg-violet-500",
   },
   {
-    match: ["基础", "存储", "数据", "配置", "git"],
+    match: ["基础", "存储", "数据", "配置", "git", "infra", "storage", "data", "config", "db"],
     badge: "bg-emerald-100 text-emerald-800",
     dot: "bg-emerald-500",
   },
   {
-    match: ["组件", "ui", "视图"],
+    match: ["组件", "ui", "视图", "component", "view", "widget"],
     badge: "bg-pink-100 text-pink-800",
     dot: "bg-pink-500",
   },
@@ -113,9 +116,15 @@ function buildTree(dirs: DirectoryNode[]): TreeItem[] {
 export function DirectoryExplorer({
   dirs,
   onAsk,
+  repoId,
+  branch,
+  agentId,
 }: {
   dirs: DirectoryNode[];
   onAsk?: (question: string) => void;
+  repoId?: string;
+  branch?: string;
+  agentId?: string;
 }) {
   const tree = useMemo(() => buildTree(dirs), [dirs]);
   const [selectedPath, setSelectedPath] = useState<string>(() => {
@@ -159,9 +168,17 @@ export function DirectoryExplorer({
 
       <div className="min-w-0 rounded-md border border-border bg-background p-5">
         {selected ? (
-          <DetailPanel dir={selected} onAsk={onAsk} />
+          <DetailPanel
+            dir={selected}
+            onAsk={onAsk}
+            repoId={repoId}
+            branch={branch}
+            agentId={agentId}
+          />
         ) : (
-          <p className="text-sm text-muted-foreground">选一个目录看详情</p>
+          <p className="text-sm text-muted-foreground">
+            <SelectDirHint />
+          </p>
         )}
       </div>
     </div>
@@ -288,13 +305,49 @@ function TreeNode({
 function DetailPanel({
   dir,
   onAsk,
+  repoId,
+  branch,
+  agentId,
 }: {
   dir: DirectoryNode;
   onAsk?: (q: string) => void;
+  repoId?: string;
+  branch?: string;
+  agentId?: string;
 }) {
   const style = styleForRole(dir.role);
   const files = dir.files || dir.key_files?.map((n) => ({ name: n, summary: "" })) || [];
-  const question = `详细讲讲 \`${dir.path}\` 这个目录：它承担什么职责？内部关键文件是怎么协作的？读代码时从哪个文件开始最好？`;
+  const { locale } = useT();
+  const question =
+    locale === "zh"
+      ? `详细讲讲 \`${dir.path}\` 这个目录：它承担什么职责？内部关键文件是怎么协作的？读代码时从哪个文件开始最好？`
+      : `Please explain the \`${dir.path}\` directory in detail: what is it responsible for? How do its key files cooperate? Which file is the best starting point when reading its code?`;
+  const L =
+    locale === "zh"
+      ? {
+          mental: "心智模型：",
+          problem: "解决什么问题",
+          details: "详细说明",
+          upstream: "上游（被谁用）",
+          downstream: "下游（用了谁）",
+          files: "文件清单",
+          edits: "常见修改场景",
+          discuss: "在对话框中深入讨论",
+          dirContext: (p: string, r: string, purp: string) =>
+            `目录 ${p} (${r}): ${purp}`,
+        }
+      : {
+          mental: "Mental model: ",
+          problem: "Problem it solves",
+          details: "Details",
+          upstream: "Upstream (who uses it)",
+          downstream: "Downstream (what it uses)",
+          files: "File list",
+          edits: "Typical edit scenarios",
+          discuss: "Discuss in chat",
+          dirContext: (p: string, r: string, purp: string) =>
+            `Directory ${p} (${r}): ${purp}`,
+        };
 
   return (
     <div className="space-y-4">
@@ -316,10 +369,28 @@ function DetailPanel({
         )}
       </div>
 
-      {dir.description && (
+      {dir.mental_model && (
+        <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-xs">
+          <span className="mr-1 font-semibold text-primary">{L.mental}</span>
+          {dir.mental_model}
+        </div>
+      )}
+
+      {dir.problem_solved && (
         <section>
           <h4 className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            详细说明
+            {L.problem}
+          </h4>
+          <p className="whitespace-pre-wrap text-sm leading-relaxed">
+            {dir.problem_solved}
+          </p>
+        </section>
+      )}
+
+      {!dir.problem_solved && dir.description && (
+        <section>
+          <h4 className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {L.details}
           </h4>
           <p className="whitespace-pre-wrap text-sm leading-relaxed">
             {dir.description}
@@ -332,7 +403,7 @@ function DetailPanel({
           {dir.upstream && dir.upstream.length > 0 && (
             <div>
               <h4 className="mb-1 flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <ArrowLeft className="h-3 w-3" /> 上游（被谁用）
+                <ArrowLeft className="h-3 w-3" /> {L.upstream}
               </h4>
               <ul className="space-y-0.5">
                 {dir.upstream.map((u) => (
@@ -346,7 +417,7 @@ function DetailPanel({
           {dir.downstream && dir.downstream.length > 0 && (
             <div>
               <h4 className="mb-1 flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <ArrowRight className="h-3 w-3" /> 下游（用了谁）
+                <ArrowRight className="h-3 w-3" /> {L.downstream}
               </h4>
               <ul className="space-y-0.5">
                 {dir.downstream.map((u) => (
@@ -363,7 +434,7 @@ function DetailPanel({
       {files.length > 0 && (
         <section>
           <h4 className="mb-1 flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            <FileText className="h-3 w-3" /> 文件清单
+            <FileText className="h-3 w-3" /> {L.files}
           </h4>
           <ul className="space-y-1">
             {files.map((f, i) => (
@@ -384,7 +455,7 @@ function DetailPanel({
       {dir.typical_edits && dir.typical_edits.length > 0 && (
         <section>
           <h4 className="mb-1 flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            <Lightbulb className="h-3 w-3" /> 常见修改场景
+            <Lightbulb className="h-3 w-3" /> {L.edits}
           </h4>
           <ul className="space-y-1 text-xs">
             {dir.typical_edits.map((e, i) => (
@@ -407,9 +478,25 @@ function DetailPanel({
           onClick={() => onAsk?.(question)}
           disabled={!onAsk}
         >
-          <MessageCircle className="h-3.5 w-3.5" /> 深入了解这个目录
+          <MessageCircle className="h-3.5 w-3.5" /> {L.discuss}
         </Button>
       </div>
+
+      {repoId && branch && agentId && (
+        <DeepDiveSection
+          repoId={repoId}
+          branch={branch}
+          agentId={agentId}
+          kind="directory"
+          entityRef={dir.path}
+          context={L.dirContext(dir.path, dir.role || "", dir.purpose || "")}
+        />
+      )}
     </div>
   );
+}
+
+function SelectDirHint() {
+  const { locale } = useT();
+  return <>{locale === "zh" ? "选一个目录看详情" : "Pick a directory to see details"}</>;
 }

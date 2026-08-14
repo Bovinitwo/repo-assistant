@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { api, ApiError, CommitInfo, RepoSummary, displayError } from "@/lib/api";
+import { api, ApiError, RepoSummary, displayError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -11,21 +11,27 @@ import { SyncPanel } from "@/components/sync-panel";
 import { ArchitecturePanel } from "@/components/architecture-panel";
 import { ChatPanel } from "@/components/chat-panel";
 import { BranchSelector } from "@/components/branch-selector";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { formatTime } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { ArrowLeft, Trash2 } from "lucide-react";
 
 export default function RepoDetailPage() {
   const params = useParams();
   const router = useRouter();
   const id = params.id as string;
+  const { t } = useT();
 
   const [repo, setRepo] = useState<RepoSummary | null>(null);
-  const [commits, setCommits] = useState<CommitInfo[]>([]);
   const [syncHistory, setSyncHistory] = useState<any[]>([]);
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState("architecture");
   const [error, setError] = useState<string | null>(null);
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  const [chatPrefill, setChatPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [chatPrefill, setChatPrefill] = useState<{
+    text: string;
+    seq: number;
+    caretHint?: string;
+  } | null>(null);
   const [externalChatSession, setExternalChatSession] = useState<
     { sessionId: string; label: string; seq: number } | null
   >(null);
@@ -66,9 +72,13 @@ export default function RepoDetailPage() {
     document.body.style.userSelect = "none";
   }
 
-  function askChat(question: string) {
+  function askChat(question: string, caretHint?: string) {
     setChatCollapsed(false);
-    setChatPrefill({ text: question, seq: (chatPrefill?.seq || 0) + 1 });
+    setChatPrefill({
+      text: question,
+      seq: (chatPrefill?.seq || 0) + 1,
+      caretHint,
+    });
   }
 
   function streamInChat(sessionId: string, label: string) {
@@ -82,13 +92,11 @@ export default function RepoDetailPage() {
 
   async function refresh() {
     try {
-      const [r, c, h] = await Promise.all([
+      const [r, h] = await Promise.all([
         api.getRepo(id),
-        api.repoCommits(id, 15),
         api.syncHistory(id),
       ]);
       setRepo(r);
-      setCommits(c.commits);
       setSyncHistory(h.items);
     } catch (e) {
       setError(displayError(e));
@@ -100,7 +108,7 @@ export default function RepoDetailPage() {
   }, [id]);
 
   async function del() {
-    if (!confirm(`确定移除仓库 "${repo?.name}"？（不会删除本地文件）`)) return;
+    if (!confirm(t("repo.remove_confirm", { name: repo?.name || "" }))) return;
     await api.deleteRepo(id);
     router.push("/");
   }
@@ -114,24 +122,33 @@ export default function RepoDetailPage() {
       </main>
     );
   }
-  if (!repo) return <main className="p-6 text-sm text-muted-foreground">加载中...</main>;
-
-  const langs = countLangs(commits.length ? syncHistory.flatMap((h: any) => h.changed_files || []) : []);
+  if (!repo) return <main className="p-6 text-sm text-muted-foreground">{t("repo.loading")}</main>;
 
   return (
     <div
       className={`flex gap-6 py-8 ${
         chatCollapsed ? "px-[5vw]" : "pl-[5vw] pr-[5vw]"
       }`}
+      style={
+        {
+          // Consumed by full-screen viewers (e.g. FlowFavoritesCard) so
+          // their overlay stops short of the right-side chat panel and
+          // the user can keep talking while inspecting a saved item.
+          "--chat-panel-right-inset": chatCollapsed
+            ? "0px"
+            : `calc(${chatWidth}px + 5vw + 1.5rem)`,
+        } as React.CSSProperties
+      }
     >
       <main className="min-w-0 flex-1">
-        <div className="mb-6">
+        <div className="mb-6 flex items-center justify-between">
           <Link
             href="/"
             className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
           >
-            <ArrowLeft className="h-3 w-3" /> 返回列表
+            <ArrowLeft className="h-3 w-3" /> {t("repo.back")}
           </Link>
+          <LanguageSwitcher variant="compact" />
         </div>
 
       <header className="mb-6 flex items-start justify-between">
@@ -152,70 +169,20 @@ export default function RepoDetailPage() {
                 HEAD {repo.head_sha.slice(0, 8)}
               </span>
             )}
-            {repo.is_clean === true && <Badge variant="success">clean</Badge>}
-            {repo.is_clean === false && <Badge variant="warning">dirty</Badge>}
+            {repo.is_clean === true && <Badge variant="success">{t("repo.status_clean")}</Badge>}
+            {repo.is_clean === false && <Badge variant="warning">{t("repo.status_dirty")}</Badge>}
           </div>
         </div>
         <Button variant="ghost" size="sm" onClick={del}>
-          <Trash2 className="h-3.5 w-3.5" /> 移除
+          <Trash2 className="h-3.5 w-3.5" /> {t("repo.remove")}
         </Button>
       </header>
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="overview">概览</TabsTrigger>
-          <TabsTrigger value="architecture">架构</TabsTrigger>
-          <TabsTrigger value="sync">同步</TabsTrigger>
+          <TabsTrigger value="architecture">{t("repo.tab_architecture")}</TabsTrigger>
+          <TabsTrigger value="sync">{t("repo.tab_sync")}</TabsTrigger>
         </TabsList>
-
-        <TabsContent value="overview">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">上次同步</p>
-                <p className="mt-1 text-lg font-semibold">
-                  {formatTime(repo.last_synced_at)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">同步次数</p>
-                <p className="mt-1 text-lg font-semibold">{syncHistory.length}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">最近 commit</p>
-                <p className="mt-1 text-lg font-semibold">{commits.length}</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card>
-            <CardContent className="p-5">
-              <h3 className="mb-3 text-sm font-semibold">最近 commits</h3>
-              <ul className="space-y-1.5">
-                {commits.map((c) => (
-                  <li key={c.sha} className="flex gap-3 text-xs">
-                    <span className="font-mono text-muted-foreground">
-                      {c.short_sha}
-                    </span>
-                    <span className="w-24 truncate text-muted-foreground">
-                      {c.author}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">
-                      {c.message.split("\n")[0]}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {formatTime(c.timestamp)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </CardContent>
-          </Card>
-        </TabsContent>
 
         <TabsContent value="architecture">
           <ArchitecturePanel
@@ -230,9 +197,9 @@ export default function RepoDetailPage() {
           <SyncPanel repo={repo} onSynced={refresh} />
           <Card>
             <CardContent className="p-5">
-              <h3 className="mb-3 text-sm font-semibold">同步时间线</h3>
+              <h3 className="mb-3 text-sm font-semibold">{t("repo.timeline_title")}</h3>
               {syncHistory.length === 0 ? (
-                <p className="text-xs text-muted-foreground">尚无同步记录</p>
+                <p className="text-xs text-muted-foreground">{t("repo.timeline_empty")}</p>
               ) : (
                 <ul className="space-y-2">
                   {syncHistory.map((h) => (
@@ -242,12 +209,14 @@ export default function RepoDetailPage() {
                           <Badge
                             variant={h.source === "agent_session" ? "warning" : "outline"}
                           >
-                            {h.source === "agent_session" ? "agent" : "manual"}
+                            {h.source === "agent_session"
+                              ? t("repo.timeline_agent")
+                              : t("repo.timeline_manual")}
                           </Badge>
                           <span className="font-mono text-muted-foreground">
                             {h.from_sha?.slice(0, 8)} → {h.to_sha.slice(0, 8)}
                           </span>
-                          <span>{h.commit_count} commits</span>
+                          <span>{t("repo.timeline_commits", { n: h.commit_count })}</span>
                         </div>
                         <span className="text-muted-foreground">
                           {formatTime(h.synced_at)}
@@ -255,7 +224,7 @@ export default function RepoDetailPage() {
                       </div>
                       {h.changed_files?.length > 0 && (
                         <p className="mt-1 text-muted-foreground">
-                          {h.changed_files.length} 个文件变更
+                          {t("repo.timeline_changed_files", { n: h.changed_files.length })}
                         </p>
                       )}
                     </li>
@@ -277,7 +246,7 @@ export default function RepoDetailPage() {
           <div
             onMouseDown={startResize}
             className="group absolute -left-3 bottom-0 top-0 z-20 flex w-3 cursor-col-resize items-center justify-center"
-            title="拖拽调整宽度"
+            title={t("repo.drag_hint")}
           >
             <div className="h-full w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-primary/50" />
           </div>
@@ -299,13 +268,4 @@ export default function RepoDetailPage() {
       )}
     </div>
   );
-}
-
-function countLangs(files: string[]): Record<string, number> {
-  const acc: Record<string, number> = {};
-  for (const f of files) {
-    const ext = f.split(".").pop() || "?";
-    acc[ext] = (acc[ext] || 0) + 1;
-  }
-  return acc;
 }

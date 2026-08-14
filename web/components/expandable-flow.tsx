@@ -2,6 +2,7 @@
 import * as React from "react";
 import { FlowGraph, FlowLegend } from "@/components/data-flow-explorer";
 import type { DataFlow } from "@/lib/api";
+import { useT } from "@/lib/i18n";
 import { Maximize2, X } from "lucide-react";
 
 /** A FlowGraph wrapper that provides a "fullscreen" affordance so a small
@@ -18,6 +19,7 @@ export function ExpandableFlow({
   title?: string;
   subtitle?: string;
 }) {
+  const { locale } = useT();
   const [open, setOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -35,7 +37,7 @@ export function ExpandableFlow({
         <button
           onClick={() => setOpen(true)}
           className="absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground opacity-70 shadow-sm transition-opacity hover:text-foreground group-hover:opacity-100"
-          title="放大查看"
+          title={locale === "zh" ? "放大查看" : "Expand"}
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -68,7 +70,7 @@ export function ExpandableFlow({
               <button
                 onClick={() => setOpen(false)}
                 className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-                title="关闭 (ESC)"
+                title={locale === "zh" ? "关闭 (ESC)" : "Close (ESC)"}
               >
                 <X className="h-4 w-4" />
               </button>

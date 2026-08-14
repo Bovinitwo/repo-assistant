@@ -1,7 +1,13 @@
-"""API endpoints for flow-diagram favorites (per-branch bookmarks)."""
+"""API endpoints for chat favorites (per-branch bookmarks).
+
+Two shapes share one table: kind='flow' saves a DataFlow diagram, and
+kind='message' saves the raw markdown of an assistant reply so users can
+revisit a whole answer without re-asking.
+"""
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -15,7 +21,9 @@ router = APIRouter(prefix="/api", tags=["favorites"])
 class FlowFavoriteIn(BaseModel):
     branch: str
     name: str
-    flow: dict
+    kind: Literal["flow", "message"] = "flow"
+    flow: dict | None = None
+    content_md: str | None = None
     notes: str | None = None
 
 
@@ -28,8 +36,10 @@ class FlowFavoriteOut(BaseModel):
     id: str
     repo_id: str
     branch: str
+    kind: str
     name: str
-    flow: dict
+    flow: dict | None
+    content_md: str | None
     notes: str | None
     created_at: datetime
     updated_at: datetime
@@ -40,8 +50,10 @@ def _to_out(r: FlowFavorite) -> FlowFavoriteOut:
         id=r.id,
         repo_id=r.repo_id,
         branch=r.branch,
+        kind=r.kind or "flow",
         name=r.name,
-        flow=r.flow_json or {},
+        flow=r.flow_json,
+        content_md=r.content_md,
         notes=r.notes,
         created_at=r.created_at,
         updated_at=r.updated_at,
@@ -71,11 +83,21 @@ def create_favorite(
     repo = db.get(Repo, repo_id)
     if not repo:
         raise HTTPException(404, "repo not found")
+    if body.kind == "flow":
+        if not body.flow:
+            raise HTTPException(400, "flow is required when kind='flow'")
+        default_name = "未命名流程图"
+    else:
+        if not (body.content_md and body.content_md.strip()):
+            raise HTTPException(400, "content_md is required when kind='message'")
+        default_name = "未命名回答"
     row = FlowFavorite(
         repo_id=repo_id,
         branch=body.branch,
-        name=body.name.strip() or "未命名流程图",
-        flow_json=body.flow,
+        kind=body.kind,
+        name=body.name.strip() or default_name,
+        flow_json=body.flow if body.kind == "flow" else None,
+        content_md=body.content_md if body.kind == "message" else None,
         notes=body.notes,
     )
     db.add(row)

@@ -10,9 +10,10 @@ from app.agents import session as agent_session
 from app.agents.config import AgentConfig
 from app.agents.context import clear_context
 from app.chat import history as chat_history
+from app.chat.compress import compress_history
 from app.chat.prompts import render_chat_prompt
 from app.git import service as git_svc
-from app.store.db import AgentSession, Repo, SessionLocal
+from app.store.db import AgentSession, Conversation, Repo, SessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -27,13 +28,29 @@ async def start_chat_turn(
     history: list[dict],
     message: str,
     image_paths: list[str] | None = None,
+    *,
+    audience_level: str | None = None,
+    conversation_id: str | None = None,
+    locale: str | None = None,
 ) -> AgentSession:
+    # If the caller didn't pass a conversation_id, fall back to the repo's
+    # most-recently-active conversation (creating one on the fly). This
+    # keeps analyzer piping and older frontend versions working.
+    conv = db.get(Conversation, conversation_id) if conversation_id else None
+    if not conv:
+        conv = chat_history.get_or_create_active(db, repo.id)
+
+    early_summary, recent_history = compress_history(history)
+
     task_str = render_chat_prompt(
         repo_name=repo.name,
         repo_path=repo.path,
-        history=history,
+        history=recent_history,
         message=message,
         image_paths=image_paths,
+        audience_level=audience_level,
+        history_summary=early_summary,
+        locale=locale,
     )
 
     prior_snapshot = git_svc.dirty_paths_snapshot(repo.path)
@@ -47,8 +64,12 @@ async def start_chat_turn(
     # the reloaded history.
     stored = message
     if image_paths:
-        stored = f"{message}\n📎 附图 {len(image_paths)} 张"
-    chat_history.append_pair(db, repo.id, stored, session.id, kind="chat")
+        is_zh = (locale or "").lower().startswith("zh")
+        if is_zh:
+            stored = f"{message}\n📎 附图 {len(image_paths)} 张"
+        else:
+            stored = f"{message}\n📎 {len(image_paths)} image(s) attached"
+    chat_history.append_pair(db, repo.id, conv.id, stored, session.id, kind="chat")
 
     t = asyncio.create_task(_watch_and_revert(session.id, repo.id, prior_snapshot))
     _pending.add(t)

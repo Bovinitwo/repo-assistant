@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
     DateTime,
     ForeignKey,
@@ -111,6 +112,7 @@ class RepoAnalysis(Base):
     concepts_json: Mapped[Any] = mapped_column(JSON, nullable=True)
     directories_json: Mapped[Any] = mapped_column(JSON, nullable=True)
     flows_json: Mapped[Any] = mapped_column(JSON, nullable=True)
+    overview_json: Mapped[Any] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -122,10 +124,17 @@ class ChatMessage(Base):
     User messages carry `content`. Assistant messages point to an
     `agent_session_id`; their rendered content is reconstructed on demand from
     the associated `agent_events` rows.
+
+    `conversation_id` groups messages into isolated "chats" (like Doubao's
+    "新对话"). Nullable only for pre-migration rows; the migration backfills
+    every row so freshly inserted messages always carry one.
     """
     __tablename__ = "chat_messages"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uid)
     repo_id: Mapped[str] = mapped_column(String(32), ForeignKey("repos.id"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("conversations.id"), index=True, nullable=True
+    )
     seq: Mapped[int] = mapped_column(Integer)
     role: Mapped[str] = mapped_column(String(16))  # "user" | "assistant"
     kind: Mapped[str] = mapped_column(String(32), default="chat")  # "chat" | "analysis"
@@ -136,20 +145,69 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
+class Conversation(Base):
+    """A thread of chat messages inside a repo. Users can create new
+    conversations to isolate different topics (like Doubao's "新对话"),
+    pin the useful ones, or soft-delete.
+
+    `title` starts as null and gets auto-filled with the first user
+    question's prefix after the first assistant turn finishes.
+    """
+    __tablename__ = "conversations"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uid)
+    repo_id: Mapped[str] = mapped_column(String(32), ForeignKey("repos.id"), index=True)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Reserved for a future async agent-summarization pass; not populated
+    # by the current heuristic-only compression path.
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
 class FlowFavorite(Base):
-    """Per-branch bookmark of a data flow diagram (usually saved from a chat
-    reply's <FLOW> block). Enables users to re-visit interesting flows
-    without re-asking the agent.
+    """Per-branch bookmark. Originally scoped to <FLOW> diagrams; now also
+    stores whole assistant replies (kind='message', content_md holds the
+    markdown body). Table name kept for backwards-compat.
     """
     __tablename__ = "flow_favorites"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uid)
     repo_id: Mapped[str] = mapped_column(String(32), ForeignKey("repos.id"), index=True)
     branch: Mapped[str] = mapped_column(String(255), index=True)
+    kind: Mapped[str] = mapped_column(String(16), default="flow", index=True)
     name: Mapped[str] = mapped_column(String(255))
-    flow_json: Mapped[Any] = mapped_column(JSON)  # full DataFlow object
+    flow_json: Mapped[Any] = mapped_column(JSON, nullable=True)  # DataFlow when kind='flow'
+    content_md: Mapped[str | None] = mapped_column(Text, nullable=True)  # markdown when kind='message'
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+class EntityDetail(Base):
+    """Lazy on-demand deep-dive for a single analysis entity (a domain, a
+    concept, a directory, a flow, a file, …). Populated when the user clicks
+    into a card and asks for more depth; cached so repeated clicks are free.
+
+    `key` is a stable identifier scoped by (repo_id, branch, kind, ref):
+      - kind ∈ {"domain", "concept", "directory", "flow", "file"}
+      - ref  ∈ e.g. domain.id, concept.name, directory.path, flow.id, file path
+    """
+    __tablename__ = "entity_details"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uid)
+    repo_id: Mapped[str] = mapped_column(String(32), ForeignKey("repos.id"), index=True)
+    branch: Mapped[str] = mapped_column(String(255), index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    ref: Mapped[str] = mapped_column(String(512), index=True)
+    agent_id: Mapped[str] = mapped_column(String(64))
+    agent_session_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("agent_sessions.id"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="running")  # running|succeeded|failed
+    detail_json: Mapped[Any] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 engine = create_engine(DB_URL, echo=False, future=True)
@@ -166,7 +224,63 @@ def _migrate() -> None:
     _add_column_if_missing("repo_analyses", "directories_json", "JSON")
     _add_column_if_missing("repo_analyses", "flows_json", "JSON")
     _add_column_if_missing("repo_analyses", "analyzed_branch", "VARCHAR(255)")
+    _add_column_if_missing("repo_analyses", "overview_json", "JSON")
+    _add_column_if_missing("chat_messages", "conversation_id", "VARCHAR(32)")
+    _add_column_if_missing("flow_favorites", "kind", "VARCHAR(16) DEFAULT 'flow'")
+    _add_column_if_missing("flow_favorites", "content_md", "TEXT")
     _backfill_analyzed_branch()
+    _backfill_conversations()
+
+
+def _backfill_conversations() -> None:
+    """Create one default "主对话" conversation per repo and assign all
+    pre-existing chat_messages rows to it. Idempotent: only fires on rows
+    whose conversation_id is still NULL.
+    """
+    with engine.connect() as conn:
+        repo_ids = [
+            r[0]
+            for r in conn.execute(
+                text(
+                    "SELECT DISTINCT repo_id FROM chat_messages "
+                    "WHERE conversation_id IS NULL"
+                )
+            )
+        ]
+        for rid in repo_ids:
+            existing = conn.execute(
+                text(
+                    "SELECT id FROM conversations WHERE repo_id=:rid "
+                    "ORDER BY created_at ASC LIMIT 1"
+                ),
+                {"rid": rid},
+            ).first()
+            if existing:
+                cid = existing[0]
+            else:
+                cid = uuid.uuid4().hex[:12]
+                conn.execute(
+                    text(
+                        "INSERT INTO conversations "
+                        "(id, repo_id, title, pinned, is_active, "
+                        " created_at, updated_at) "
+                        "VALUES (:id, :rid, :title, 0, 1, :now, :now)"
+                    ),
+                    {
+                        "id": cid,
+                        "rid": rid,
+                        "title": "主对话",
+                        "now": _now(),
+                    },
+                )
+            conn.execute(
+                text(
+                    "UPDATE chat_messages SET conversation_id=:cid "
+                    "WHERE repo_id=:rid AND conversation_id IS NULL"
+                ),
+                {"cid": cid, "rid": rid},
+            )
+        conn.commit()
 
 
 def _backfill_analyzed_branch() -> None:

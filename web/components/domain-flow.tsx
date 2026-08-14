@@ -12,9 +12,14 @@ import { DomainEdge, DomainNode } from "@/lib/api";
 import "reactflow/dist/style.css";
 
 const LAYER_COLORS: Record<string, { bg: string; border: string; label: string }> = {
+  // Chinese layer labels (from Chinese-locale LLM output)
   接入层: { bg: "#eff6ff", border: "#3b82f6", label: "#1e40af" },
   业务层: { bg: "#f5f3ff", border: "#8b5cf6", label: "#5b21b6" },
   基础设施: { bg: "#f0fdf4", border: "#10b981", label: "#065f46" },
+  // English layer labels (from English-locale LLM output)
+  "access layer": { bg: "#eff6ff", border: "#3b82f6", label: "#1e40af" },
+  "business layer": { bg: "#f5f3ff", border: "#8b5cf6", label: "#5b21b6" },
+  infrastructure: { bg: "#f0fdf4", border: "#10b981", label: "#065f46" },
 };
 const DEFAULT_COLOR = { bg: "#f8fafc", border: "#94a3b8", label: "#334155" };
 
@@ -38,7 +43,7 @@ function layout(
 
   const flowNodes = domains.map((d) => {
     const pos = g.node(d.id) || { x: 0, y: 0 };
-    const color = LAYER_COLORS[d.layer] || DEFAULT_COLOR;
+    const color = LAYER_COLORS[(d.layer || "").toLowerCase()] || LAYER_COLORS[d.layer] || DEFAULT_COLOR;
     return {
       id: d.id,
       type: "default",

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, displayError } from "@/lib/api";
+import { useT } from "@/lib/i18n";
 import { Check, ChevronDown, GitBranch, Loader2, Cloud } from "lucide-react";
 
 interface Branch {
@@ -21,6 +22,7 @@ export function BranchSelector({
   isClean: boolean | null;
   onSwitched: () => void;
 }) {
+  const { t, locale } = useT();
   const [open, setOpen] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [filter, setFilter] = useState("");
@@ -68,7 +70,7 @@ export function BranchSelector({
       return;
     }
     if (isClean === false) {
-      setError("工作区不干净 · 请先 commit 或 stash");
+      setError(t("branch.dirty_warning"));
       return;
     }
     setSwitching(branch);
@@ -112,7 +114,7 @@ export function BranchSelector({
           <div className="border-b border-border p-2">
             <input
               ref={inputRef}
-              placeholder="搜索分支名…"
+              placeholder={locale === "zh" ? "搜索分支名…" : "Search branches…"}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               className="w-full rounded border border-border bg-background px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -120,12 +122,12 @@ export function BranchSelector({
           </div>
           {isClean === false && (
             <div className="border-b border-border bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              ⚠️ 工作区不干净 —— 需要先 commit 或 stash
+              ⚠️ {t("branch.dirty_warning")}
             </div>
           )}
           {loading && (
             <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" /> 加载中…
+              <Loader2 className="h-3 w-3 animate-spin" /> {t("landing.loading")}
             </div>
           )}
           {!loading && (
@@ -133,7 +135,7 @@ export function BranchSelector({
               {local.length > 0 && (
                 <div>
                   <div className="px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                    本地分支
+                    {locale === "zh" ? "本地分支" : "Local branches"}
                   </div>
                   <ul>
                     {local.map((b) => (
@@ -151,7 +153,9 @@ export function BranchSelector({
               {remote.length > 0 && (
                 <div>
                   <div className="mt-1 border-t border-border px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                    远程分支（选择后自动创建本地跟踪分支）
+                    {locale === "zh"
+                      ? "远程分支（选择后自动创建本地跟踪分支）"
+                      : "Remote branches (creates a local tracking branch on pick)"}
                   </div>
                   <ul>
                     {remote.map((b) => (
@@ -168,7 +172,13 @@ export function BranchSelector({
               )}
               {local.length === 0 && remote.length === 0 && !error && (
                 <div className="px-3 py-3 text-xs text-muted-foreground">
-                  {filter ? "无匹配的分支" : "没有分支"}
+                  {filter
+                    ? locale === "zh"
+                      ? "无匹配的分支"
+                      : "No branches match"
+                    : locale === "zh"
+                    ? "没有分支"
+                    : "No branches"}
                 </div>
               )}
             </div>

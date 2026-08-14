@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.agents import config as agent_cfg
 from app.analyzer import service as analyzer_svc
+from app.analyzer.patch import PatchError, SECTION_LISTS, apply_ops
 from app.store.db import Repo, RepoAnalysis, get_db
 
 router = APIRouter(prefix="/api", tags=["analysis"])
@@ -17,6 +18,8 @@ router = APIRouter(prefix="/api", tags=["analysis"])
 class StartAnalysisBody(BaseModel):
     agent_id: str
     sections: list[str] | None = None
+    audience_level: str | None = None
+    locale: str | None = None
 
 
 class AnalysisOut(BaseModel):
@@ -27,6 +30,7 @@ class AnalysisOut(BaseModel):
     agent_id: str
     agent_session_id: str | None
     status: str
+    overview: dict | None
     domains: dict | None
     concepts: dict | None
     directories: dict | None
@@ -45,6 +49,7 @@ def _to_out(a: RepoAnalysis) -> AnalysisOut:
         agent_id=a.agent_id,
         agent_session_id=a.agent_session_id,
         status=a.status,
+        overview=a.overview_json,
         domains=a.domains_json,
         concepts=a.concepts_json,
         directories=a.directories_json,
@@ -68,7 +73,11 @@ async def start_analysis(
         raise HTTPException(400, f"unknown agent_id: {body.agent_id}")
 
     try:
-        analysis = await analyzer_svc.start_analysis(db, repo, agent, body.sections)
+        analysis = await analyzer_svc.start_analysis(
+            db, repo, agent, body.sections,
+            audience_level=body.audience_level,
+            locale=body.locale,
+        )
     except analyzer_svc.AnalysisError as e:
         raise HTTPException(409, str(e))
     except RuntimeError as e:
@@ -111,6 +120,7 @@ def latest_analysis(
             .first()
         )
 
+    latest_overview = latest_with(RepoAnalysis.overview_json)
     latest_domains = latest_with(RepoAnalysis.domains_json)
     latest_concepts = latest_with(RepoAnalysis.concepts_json)
     latest_directories = latest_with(RepoAnalysis.directories_json)
@@ -124,6 +134,7 @@ def latest_analysis(
         agent_id=latest_meta.agent_id,
         agent_session_id=latest_meta.agent_session_id,
         status=latest_meta.status,
+        overview=latest_overview.overview_json if latest_overview else None,
         domains=latest_domains.domains_json if latest_domains else None,
         concepts=latest_concepts.concepts_json if latest_concepts else None,
         directories=latest_directories.directories_json if latest_directories else None,
@@ -181,7 +192,7 @@ async def cancel_analysis(analysis_id: str, db: Session = Depends(get_db)) -> An
             pass
 
     row.status = "failed"
-    row.error = "分析已取消"
+    row.error = "Analysis cancelled"
     row.ended_at = datetime.utcnow()
     db.commit()
 
@@ -195,3 +206,80 @@ async def cancel_analysis(analysis_id: str, db: Session = Depends(get_db)) -> An
         pass
 
     return _to_out(row)
+
+
+class PatchSectionIn(BaseModel):
+    branch: str
+    section: str  # overview | domains | concepts | directories | flows
+    ops: list[dict]
+
+
+@router.patch("/repos/{repo_id}/analysis/section", response_model=AnalysisOut)
+def patch_analysis_section(
+    repo_id: str, body: PatchSectionIn, db: Session = Depends(get_db)
+) -> AnalysisOut:
+    """Apply chat-proposed small-grained edits to a single analysis section.
+
+    The edited result is persisted as a NEW RepoAnalysis row with only
+    that section filled (agent_id="__manual_edit__"), mirroring the
+    existing "partial regeneration" DB pattern. Other sections keep
+    surfacing from earlier rows via `latest_analysis`'s per-section
+    composition.
+    """
+    repo = db.get(Repo, repo_id)
+    if not repo:
+        raise HTTPException(404, "repo not found")
+    if body.section not in SECTION_LISTS:
+        raise HTTPException(
+            400,
+            f"unknown section {body.section!r}, valid: {list(SECTION_LISTS.keys())}",
+        )
+    if not body.ops:
+        raise HTTPException(400, "ops is empty")
+
+    # Find the current value for this section from the most recent row
+    # where it's non-null (matches latest_analysis's per-section pick).
+    col_name = f"{body.section}_json"
+    col = getattr(RepoAnalysis, col_name)
+    current_row = (
+        db.query(RepoAnalysis)
+        .filter(
+            RepoAnalysis.repo_id == repo_id,
+            RepoAnalysis.analyzed_branch == body.branch,
+            col.isnot(None),
+        )
+        .order_by(RepoAnalysis.started_at.desc())
+        .first()
+    )
+    current_value = getattr(current_row, col_name) if current_row else None
+
+    try:
+        new_value = apply_ops(current_value, body.section, body.ops)
+    except PatchError as e:
+        raise HTTPException(400, str(e))
+
+    # Find current head SHA for provenance (best-effort — won't fail the patch)
+    from app.git import service as git_svc
+    try:
+        head = git_svc.head_sha(repo.path)
+    except Exception:  # noqa: BLE001
+        head = None
+
+    now = datetime.utcnow()
+    row = RepoAnalysis(
+        repo_id=repo_id,
+        analyzed_sha=head,
+        analyzed_branch=body.branch,
+        agent_id="__manual_edit__",
+        status="succeeded",
+        started_at=now,
+        ended_at=now,
+    )
+    setattr(row, col_name, new_value)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    # Return the composed latest, same as start_analysis / cancel_analysis do.
+    # The caller (frontend chat) will then refresh its architecture panel.
+    return latest_analysis(repo_id=repo_id, branch=body.branch, db=db)  # type: ignore[return-value]

@@ -12,8 +12,16 @@ import { cn } from "@/lib/utils";
  * - Code block syntax highlighting via highlight.js (github-dark theme)
  * - Compact styling to fit in a 30vw chat panel
  * - Streaming-safe: incomplete markdown renders gracefully
+ *
+ * Wrapped in React.memo so ancestor re-renders (e.g. per-keystroke input
+ * state change in ChatPanel) don't force expensive markdown/highlight
+ * re-parsing on stable historical messages.
  */
-export function MarkdownBlock({ text }: { text: string }) {
+export const MarkdownBlock = React.memo(function MarkdownBlock({
+  text,
+}: {
+  text: string;
+}) {
   return (
     <div className="markdown-body">
       <ReactMarkdown
@@ -116,4 +124,4 @@ export function MarkdownBlock({ text }: { text: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { formatTime } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { RefreshCw, Download } from "lucide-react";
 
 export function SyncPanel({
@@ -14,6 +15,7 @@ export function SyncPanel({
   repo: RepoSummary;
   onSynced: () => void;
 }) {
+  const { t, locale } = useT();
   const [checking, setChecking] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [result, setResult] = useState<CheckUpdates | null>(null);
@@ -44,9 +46,11 @@ export function SyncPanel({
     setError(null);
     try {
       const r = await api.sync(repo.id);
-      setMessage(
-        `已同步 ${r.commit_count} 个 commit，${r.changed_files.length} 个文件变更`
-      );
+      const msg =
+        locale === "zh"
+          ? `已同步 ${r.commit_count} 个 commit，${r.changed_files.length} 个文件变更`
+          : `Synced ${r.commit_count} commits · ${r.changed_files.length} files changed`;
+      setMessage(msg);
       setResult(null);
       onSynced();
     } catch (e: any) {
@@ -56,14 +60,21 @@ export function SyncPanel({
     }
   }
 
+  const heading = locale === "zh" ? "同步与迭代跟进" : "Sync & iteration tracking";
+  const emptyHint =
+    locale === "zh"
+      ? "点击\"检查更新\"查看远端有多少新 commit。"
+      : "Click \"Check for updates\" to see how many new commits are on the remote.";
+  const remoteHead = locale === "zh" ? "远端" : "Remote";
+
   return (
     <Card>
       <CardContent className="p-5">
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h3 className="font-semibold">同步与迭代跟进</h3>
+            <h3 className="font-semibold">{heading}</h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              上次同步：{formatTime(repo.last_synced_at)}
+              {t("landing.last_synced")} {formatTime(repo.last_synced_at)}
               {repo.last_synced_sha && (
                 <span className="ml-2 font-mono">
                   ({repo.last_synced_sha.slice(0, 8)})
@@ -73,7 +84,7 @@ export function SyncPanel({
           </div>
           <Button variant="outline" size="sm" onClick={check} disabled={checking}>
             <RefreshCw className={`h-3.5 w-3.5 ${checking ? "animate-spin" : ""}`} />
-            {checking ? "检查中..." : "检查更新"}
+            {checking ? t("sync.checking") : t("sync.check_button")}
           </Button>
         </div>
 
@@ -92,15 +103,20 @@ export function SyncPanel({
           <div className="rounded-md border border-border bg-muted/40 p-4">
             {result.new_commits === 0 ? (
               <p className="text-sm">
-                <span className="font-semibold">已是最新。</span>{" "}
+                <span className="font-semibold">{t("sync.up_to_date")}</span>{" "}
                 <span className="text-muted-foreground">
-                  远端 {result.remote_sha.slice(0, 8)}
+                  {remoteHead} {result.remote_sha.slice(0, 8)}
                 </span>
               </p>
             ) : (
               <>
                 <p className="mb-3 text-sm">
-                  <span className="font-semibold">发现 {result.new_commits} 个新 commit</span>{" "}
+                  <span className="font-semibold">
+                    {t("sync.new_commits", {
+                      n: result.new_commits,
+                      branch: result.remote_ref,
+                    })}
+                  </span>{" "}
                   <Badge variant="warning" className="ml-1">
                     {result.remote_ref}
                   </Badge>
@@ -119,7 +135,7 @@ export function SyncPanel({
                 </ul>
                 <Button onClick={sync} disabled={syncing}>
                   <Download className="h-4 w-4" />
-                  {syncing ? "同步中..." : "同步并分析"}
+                  {syncing ? t("sync.syncing") : t("sync.sync_button")}
                 </Button>
               </>
             )}
@@ -127,9 +143,7 @@ export function SyncPanel({
         )}
 
         {!result && !error && !message && (
-          <p className="text-sm text-muted-foreground">
-            点击"检查更新"查看远端有多少新 commit。
-          </p>
+          <p className="text-sm text-muted-foreground">{emptyHint}</p>
         )}
       </CardContent>
     </Card>

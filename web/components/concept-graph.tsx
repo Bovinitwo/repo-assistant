@@ -11,6 +11,8 @@ import ReactFlow, {
 } from "reactflow";
 import dagre from "dagre";
 import { Concept } from "@/lib/api";
+import { DeepDiveSection } from "@/components/deep-dive-section";
+import { useT } from "@/lib/i18n";
 import "reactflow/dist/style.css";
 
 const KIND_STYLE: Record<
@@ -176,7 +178,18 @@ function layout(
   return { nodes: flowNodes, edges: flowEdges };
 }
 
-export function ConceptGraph({ concepts }: { concepts: Concept[] }) {
+export function ConceptGraph({
+  concepts,
+  repoId,
+  branch,
+  agentId,
+}: {
+  concepts: Concept[];
+  repoId?: string;
+  branch?: string;
+  agentId?: string;
+}) {
+  const { locale } = useT();
   const conceptByName = useMemo(() => {
     const m = new Map<string, Concept>();
     concepts.forEach((c) => m.set(c.name, c));
@@ -219,9 +232,25 @@ export function ConceptGraph({ concepts }: { concepts: Concept[] }) {
 
       <aside className="rounded-md border border-border bg-background p-3">
         {selected ? (
-          <ConceptDetail c={selected} />
+          <>
+            <ConceptDetail c={selected} />
+            {repoId && branch && agentId && (
+              <DeepDiveSection
+                repoId={repoId}
+                branch={branch}
+                agentId={agentId}
+                kind="concept"
+                entityRef={selected.name}
+                context={`${selected.kind} ${selected.name}${
+                  selected.zh_name ? ` (${selected.zh_name})` : ""
+                }: ${selected.purpose || ""}`}
+              />
+            )}
+          </>
         ) : (
-          <p className="text-xs text-muted-foreground">点击节点查看详情</p>
+          <p className="text-xs text-muted-foreground">
+            {locale === "zh" ? "点击节点查看详情" : "Click a node for details"}
+          </p>
         )}
       </aside>
 
@@ -246,7 +275,28 @@ export function ConceptGraph({ concepts }: { concepts: Concept[] }) {
 }
 
 function ConceptDetail({ c }: { c: Concept }) {
+  const { locale } = useT();
   const s = KIND_STYLE[c.kind] || DEFAULT_KIND;
+  const L =
+    locale === "zh"
+      ? {
+          analogy: "类比：",
+          without_it: "没有它会怎样：",
+          vs: "对比：",
+          fields: "字段",
+          example: "典型用法",
+          relations: "关系",
+          why_key: "为什么关键",
+        }
+      : {
+          analogy: "Analogy: ",
+          without_it: "If removed: ",
+          vs: "vs: ",
+          fields: "Fields",
+          example: "Typical usage",
+          relations: "Relations",
+          why_key: "Why it matters",
+        };
   return (
     <div className="space-y-3 text-xs">
       <div>
@@ -272,10 +322,31 @@ function ConceptDetail({ c }: { c: Concept }) {
 
       {c.purpose && <p className="leading-relaxed">{c.purpose}</p>}
 
+      {c.analogy && (
+        <div className="rounded-md border border-primary/20 bg-primary/5 p-2 text-[11px]">
+          <span className="mr-1 font-semibold text-primary">{L.analogy}</span>
+          {c.analogy}
+        </div>
+      )}
+
+      {c.without_it && (
+        <div className="rounded-md border border-amber-200 bg-amber-50/70 p-2 text-[11px]">
+          <span className="mr-1 font-semibold text-amber-700">{L.without_it}</span>
+          {c.without_it}
+        </div>
+      )}
+
+      {c.vs && (
+        <div className="rounded-md border border-border bg-muted/40 p-2 text-[11px]">
+          <span className="mr-1 font-semibold">{L.vs}</span>
+          {c.vs}
+        </div>
+      )}
+
       {c.fields && c.fields.length > 0 && (
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            字段
+            {L.fields}
           </p>
           <p className="mt-1 break-all font-mono text-[11px]">
             {c.fields.slice(0, 20).join(" · ")}
@@ -284,10 +355,21 @@ function ConceptDetail({ c }: { c: Concept }) {
         </div>
       )}
 
+      {c.code_snippet && (
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {L.example}
+          </p>
+          <pre className="mt-1 overflow-x-auto rounded bg-slate-900 p-2 text-[10px] leading-relaxed text-slate-100">
+            {c.code_snippet}
+          </pre>
+        </div>
+      )}
+
       {c.relations && c.relations.length > 0 && (
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            关系
+            {L.relations}
           </p>
           <ul className="mt-1 space-y-1">
             {c.relations.map((r, i) => (
@@ -309,7 +391,7 @@ function ConceptDetail({ c }: { c: Concept }) {
       {c.why_key && (
         <div className="border-t border-border pt-2">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            为什么关键
+            {L.why_key}
           </p>
           <p className="mt-1 leading-relaxed">{c.why_key}</p>
         </div>

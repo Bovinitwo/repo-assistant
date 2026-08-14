@@ -8,6 +8,16 @@ const BACKEND_URL =
   (typeof process !== "undefined" && process.env.NEXT_PUBLIC_BACKEND_URL) ||
   "http://localhost:16767";
 
+/** Read the persisted UI locale from localStorage so backend calls can pass
+ *  it as a parameter. Falls back to 'en' when running on the server or
+ *  when no preference has been saved. Kept as a plain function (not a hook)
+ *  so it can be called from anywhere in the api module. */
+function currentLocale(): "en" | "zh" {
+  if (typeof window === "undefined") return "en";
+  const raw = window.localStorage.getItem("repo-assistant.locale");
+  return raw === "zh" ? "zh" : "en";
+}
+
 async function req<T>(
   method: string,
   path: string,
@@ -147,12 +157,35 @@ export type ChatSegment =
   | { kind: "text"; text: string }
   | { kind: "tool"; tool: string; input?: any };
 
+export interface DeepDiveDetail {
+  deep_purpose?: string;
+  code_walkthrough?: { file: string; snippet: string; commentary: string }[];
+  gotchas?: string[];
+}
+
+export interface DeepDive {
+  id: string;
+  repo_id: string;
+  branch: string;
+  kind: "domain" | "concept" | "directory" | "flow" | "file" | string;
+  ref: string;
+  agent_id: string;
+  agent_session_id: string | null;
+  status: "running" | "succeeded" | "failed" | string;
+  detail: DeepDiveDetail | null;
+  error: string | null;
+  started_at: string;
+  ended_at: string | null;
+}
+
 export interface FlowFavorite {
   id: string;
   repo_id: string;
   branch: string;
+  kind: "flow" | "message";
   name: string;
-  flow: DataFlow;
+  flow: DataFlow | null;
+  content_md: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -162,12 +195,43 @@ export interface StoredChatMessage {
   id: string;
   role: "user" | "assistant";
   kind: "chat" | "analysis" | string;
+  conversation_id: string | null;
   content?: string;              // user role
   session_id?: string;            // assistant role
   session_status?: string | null; // assistant role
   segments?: ChatSegment[];       // assistant role
   last_seq?: number;              // assistant role — max event seq already in segments
   created_at: string;
+}
+
+export interface Conversation {
+  id: string;
+  repo_id: string;
+  title: string | null;
+  pinned: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One operation inside an <EDIT> block proposed by the chat agent. */
+export interface EditOp {
+  op: "add" | "remove" | "update";
+  /** Sub-list within the section (e.g. "concepts", "domains", "edges").
+   *  Omitted for flat-object sections like `overview`. */
+  list?: string;
+  /** For remove/update: which item to target — matches all key/value pairs. */
+  match?: Record<string, unknown>;
+  /** For add: the new item shape. */
+  item?: Record<string, unknown>;
+  /** For update: partial field replacement. */
+  fields?: Record<string, unknown>;
+}
+
+export interface EditProposal {
+  section: "overview" | "domains" | "concepts" | "directories" | "flows" | string;
+  explanation: string;
+  ops: EditOp[];
 }
 
 export interface DomainNode {
@@ -177,6 +241,9 @@ export interface DomainNode {
   layer: string;
   paths: string[];
   key_files: string[];
+  analogy?: string;
+  entry_point?: string;
+  if_removed?: string;
 }
 
 export interface DomainEdge {
@@ -196,6 +263,10 @@ export interface Concept {
   fields?: string[];
   relations?: { to: string; kind: string }[];
   why_key?: string;
+  analogy?: string;
+  without_it?: string;
+  vs?: string;
+  code_snippet?: string;
 }
 
 export interface DirectoryFile {
@@ -210,12 +281,15 @@ export interface DirectoryNode {
   purpose: string;
   // Legacy (kept for backward compat with old analyses)
   key_files?: string[];
+  description?: string; // legacy, superseded by problem_solved + mental_model
   // Phase 1 rich fields (may be absent on older analyses)
-  description?: string;
   upstream?: string[];
   downstream?: string[];
   typical_edits?: string[];
   files?: DirectoryFile[];
+  // Story-oriented fields (idea 2)
+  problem_solved?: string;
+  mental_model?: string;
 }
 
 export type FlowNodeKind = "input" | "process" | "storage" | "output";
@@ -225,6 +299,7 @@ export interface FlowNode {
   kind: FlowNodeKind;
   label: string;
   detail?: string;
+  decides?: string;
 }
 
 export interface FlowEdge {
@@ -241,6 +316,14 @@ export interface DataFlow {
   edges: FlowEdge[];
 }
 
+export interface RepoOverview {
+  pitch?: string;
+  core_narrative?: string;
+  mental_model?: string[];
+  reading_order?: string[];
+  one_gotcha?: string[];
+}
+
 export interface RepoAnalysis {
   id: string;
   repo_id: string;
@@ -249,6 +332,7 @@ export interface RepoAnalysis {
   agent_id: string;
   agent_session_id: string | null;
   status: "pending" | "running" | "succeeded" | "failed";
+  overview: RepoOverview | null;
   domains: { domains: DomainNode[]; edges: DomainEdge[] } | null;
   concepts: { concepts: Concept[] } | null;
   directories: { directories: DirectoryNode[] } | null;
@@ -328,10 +412,17 @@ export const api = {
       sinceSeq ? `?since_seq=${sinceSeq}` : ""
     }`,
 
-  startAnalysis: (repoId: string, agent_id: string, sections?: string[]) =>
+  startAnalysis: (
+    repoId: string,
+    agent_id: string,
+    sections?: string[],
+    audience_level?: string
+  ) =>
     req<RepoAnalysis>("POST", `/api/repos/${repoId}/analyze`, {
       agent_id,
       sections,
+      audience_level,
+      locale: currentLocale(),
     }),
   latestAnalysis: (repoId: string, branch?: string) =>
     req<RepoAnalysis | null>(
@@ -343,13 +434,24 @@ export const api = {
   getAnalysis: (id: string) => req<RepoAnalysis>("GET", `/api/analyses/${id}`),
   cancelAnalysis: (id: string) =>
     req<RepoAnalysis>("POST", `/api/analyses/${id}/cancel`),
+  patchAnalysisSection: (
+    repoId: string,
+    body: { branch: string; section: string; ops: EditOp[] }
+  ) =>
+    req<RepoAnalysis>(
+      "PATCH",
+      `/api/repos/${repoId}/analysis/section`,
+      body
+    ),
 
   chatTurn: async (
     repoId: string,
     agent_id: string,
     message: string,
     history: { role: "user" | "assistant"; content: string }[],
-    files?: File[]
+    files?: File[],
+    audience_level?: string,
+    conversation_id?: string
   ): Promise<{ session_id: string }> => {
     // Chat now uses multipart form-data so users can attach images (pasted or
     // dropped). Text-only turns simply have no `files` entries.
@@ -357,6 +459,9 @@ export const api = {
     fd.append("agent_id", agent_id);
     fd.append("message", message);
     fd.append("history", JSON.stringify(history));
+    if (audience_level) fd.append("audience_level", audience_level);
+    if (conversation_id) fd.append("conversation_id", conversation_id);
+    fd.append("locale", currentLocale());
     (files || []).forEach((f) => fd.append("files", f));
 
     const res = await fetch(`/api/repos/${repoId}/chat`, {
@@ -380,14 +485,42 @@ export const api = {
     return (await res.json()) as { session_id: string };
   },
 
-  getChatMessages: (repoId: string) =>
+  getChatMessages: (repoId: string, conversationId?: string) =>
     req<{ messages: StoredChatMessage[] }>(
       "GET",
-      `/api/repos/${repoId}/chat/messages`
+      `/api/repos/${repoId}/chat/messages${
+        conversationId
+          ? `?conversation_id=${encodeURIComponent(conversationId)}`
+          : ""
+      }`
     ),
 
-  clearChatMessages: (repoId: string) =>
-    req<void>("DELETE", `/api/repos/${repoId}/chat/messages`),
+  clearChatMessages: (repoId: string, conversationId?: string) =>
+    req<void>(
+      "DELETE",
+      `/api/repos/${repoId}/chat/messages${
+        conversationId
+          ? `?conversation_id=${encodeURIComponent(conversationId)}`
+          : ""
+      }`
+    ),
+
+  listConversations: (repoId: string) =>
+    req<Conversation[]>("GET", `/api/repos/${repoId}/conversations`),
+  createConversation: (repoId: string) =>
+    req<Conversation>("POST", `/api/repos/${repoId}/conversations`),
+  updateConversation: (
+    repoId: string,
+    cid: string,
+    body: { title?: string | null; pinned?: boolean }
+  ) =>
+    req<Conversation>(
+      "PATCH",
+      `/api/repos/${repoId}/conversations/${cid}`,
+      body
+    ),
+  deleteConversation: (repoId: string, cid: string) =>
+    req<void>("DELETE", `/api/repos/${repoId}/conversations/${cid}`),
 
   listFavorites: (repoId: string, branch?: string) =>
     req<FlowFavorite[]>(
@@ -398,7 +531,14 @@ export const api = {
     ),
   createFavorite: (
     repoId: string,
-    body: { branch: string; name: string; flow: DataFlow; notes?: string }
+    body: {
+      branch: string;
+      name: string;
+      kind?: "flow" | "message";
+      flow?: DataFlow;
+      content_md?: string;
+      notes?: string;
+    }
   ) => req<FlowFavorite>("POST", `/api/repos/${repoId}/favorites`, body),
   updateFavorite: (
     repoId: string,
@@ -407,4 +547,34 @@ export const api = {
   ) => req<FlowFavorite>("PATCH", `/api/repos/${repoId}/favorites/${fid}`, body),
   deleteFavorite: (repoId: string, fid: string) =>
     req<void>("DELETE", `/api/repos/${repoId}/favorites/${fid}`),
+
+  getDeepDive: (
+    repoId: string,
+    branch: string,
+    kind: string,
+    ref: string
+  ) =>
+    req<DeepDive | null>(
+      "GET",
+      `/api/repos/${repoId}/deep-dive?branch=${encodeURIComponent(
+        branch
+      )}&kind=${encodeURIComponent(kind)}&ref=${encodeURIComponent(ref)}`
+    ),
+  startDeepDive: (
+    repoId: string,
+    body: {
+      agent_id: string;
+      branch: string;
+      kind: string;
+      ref: string;
+      context?: string;
+      audience_level?: string;
+    }
+  ) =>
+    req<DeepDive>("POST", `/api/repos/${repoId}/deep-dive`, {
+      ...body,
+      locale: currentLocale(),
+    }),
+  getDeepDiveById: (id: string) =>
+    req<DeepDive>("GET", `/api/deep-dive/${id}`),
 };

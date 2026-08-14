@@ -9,47 +9,32 @@ import ReactFlow, {
 } from "reactflow";
 import dagre from "dagre";
 import { DataFlow, FlowNodeKind } from "@/lib/api";
+import { useT, type Locale } from "@/lib/i18n";
 import { Maximize2, X } from "lucide-react";
 import "reactflow/dist/style.css";
 
+// Role labels keyed by kind + locale. The flow's own `label`/`detail` fields
+// come from the LLM in whatever locale it was prompted in; only these fixed
+// role tags are UI chrome and need translating.
+const ROLE_LABELS: Record<Locale, Record<FlowNodeKind, string>> = {
+  en: { input: "Input", process: "Process", storage: "Storage", output: "Output" },
+  zh: { input: "输入", process: "处理", storage: "存储", output: "输出" },
+};
+
 const KIND_STYLE: Record<
   FlowNodeKind,
-  { bg: string; border: string; label: string; icon: string; role: string }
+  { bg: string; border: string; label: string; icon: string }
 > = {
-  input: {
-    bg: "#eff6ff",
-    border: "#3b82f6",
-    label: "#1e40af",
-    icon: "🌐",
-    role: "输入",
-  },
-  process: {
-    bg: "#f5f3ff",
-    border: "#8b5cf6",
-    label: "#5b21b6",
-    icon: "⚙",
-    role: "处理",
-  },
-  storage: {
-    bg: "#f0fdf4",
-    border: "#10b981",
-    label: "#065f46",
-    icon: "🗄",
-    role: "存储",
-  },
-  output: {
-    bg: "#fff7ed",
-    border: "#f97316",
-    label: "#9a3412",
-    icon: "📤",
-    role: "输出",
-  },
+  input: { bg: "#eff6ff", border: "#3b82f6", label: "#1e40af", icon: "🌐" },
+  process: { bg: "#f5f3ff", border: "#8b5cf6", label: "#5b21b6", icon: "⚙" },
+  storage: { bg: "#f0fdf4", border: "#10b981", label: "#065f46", icon: "🗄" },
+  output: { bg: "#fff7ed", border: "#f97316", label: "#9a3412", icon: "📤" },
 };
 
 const NODE_W = 220;
 const NODE_H = 88;
 
-function layout(flow: DataFlow) {
+function layout(flow: DataFlow, locale: Locale) {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({ rankdir: "LR", nodesep: 32, ranksep: 90, marginx: 20, marginy: 20 });
@@ -61,9 +46,12 @@ function layout(flow: DataFlow) {
 
   dagre.layout(g);
 
+  const decidesLabel = locale === "zh" ? "决策 · " : "Decides · ";
+
   const flowNodes = flow.nodes.map((n) => {
     const pos = g.node(n.id) || { x: 0, y: 0 };
     const s = KIND_STYLE[n.kind] || KIND_STYLE.process;
+    const role = ROLE_LABELS[locale][n.kind] || n.kind;
     return {
       id: n.id,
       type: "default",
@@ -83,7 +71,7 @@ function layout(flow: DataFlow) {
                 marginBottom: 2,
               }}
             >
-              {s.icon} {s.role}
+              {s.icon} {role}
             </div>
             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>
               {n.label}
@@ -98,6 +86,24 @@ function layout(flow: DataFlow) {
                 }}
               >
                 {n.detail}
+              </div>
+            )}
+            {n.decides && (
+              <div
+                style={{
+                  fontSize: 10,
+                  color: "#7c2d12",
+                  background: "#fff7ed",
+                  border: "1px solid #fed7aa",
+                  borderRadius: 4,
+                  padding: "2px 4px",
+                  marginTop: 3,
+                  lineHeight: 1.3,
+                  whiteSpace: "normal",
+                }}
+              >
+                <b>{decidesLabel}</b>
+                {n.decides}
               </div>
             )}
           </div>
@@ -136,10 +142,10 @@ export function FlowGraph({
   height = 480,
 }: {
   flow: DataFlow;
-  /** Fixed pixel height, or "fill" to consume 100% of the parent container. */
   height?: number | "fill";
 }) {
-  const { nodes, edges } = useMemo(() => layout(flow), [flow]);
+  const { locale } = useT();
+  const { nodes, edges } = useMemo(() => layout(flow, locale), [flow, locale]);
   const boxStyle: React.CSSProperties =
     height === "fill"
       ? { width: "100%", height: "100%" }
@@ -167,10 +173,12 @@ export function FlowGraph({
 }
 
 export function FlowLegend() {
+  const { locale } = useT();
   return (
     <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
       {(["input", "process", "storage", "output"] as FlowNodeKind[]).map((k) => {
         const s = KIND_STYLE[k];
+        const role = ROLE_LABELS[locale][k];
         return (
           <span key={k} className="inline-flex items-center gap-1.5">
             <span
@@ -178,7 +186,7 @@ export function FlowLegend() {
               style={{ background: s.bg, border: `1.5px solid ${s.border}` }}
             />
             <span>
-              {s.icon} {s.role}
+              {s.icon} {role}
             </span>
           </span>
         );
@@ -218,7 +226,7 @@ export function DataFlowExplorer({ flows }: { flows: DataFlow[] }) {
 
       <div className="rounded-md border border-border bg-muted/30 p-3">
         <p className="text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground">{selected.name}：</span>
+          <span className="font-semibold text-foreground">{selected.name}:</span>{" "}
           {selected.purpose}
         </p>
       </div>
@@ -235,10 +243,6 @@ export function DataFlowExplorer({ flows }: { flows: DataFlow[] }) {
   );
 }
 
-/** Local expandable wrapper — lifting the FlowGraph into a fullscreen modal
- *  on demand. Kept here (not in expandable-flow.tsx) because architecture-panel
- *  uses this internal helper via DataFlowExplorer.
- */
 function ExpandableFlowGraph({
   flow,
   height,
@@ -250,6 +254,7 @@ function ExpandableFlowGraph({
   title?: string;
   subtitle?: string;
 }) {
+  const { locale } = useT();
   const [open, setOpen] = useState(false);
 
   return (
@@ -258,7 +263,7 @@ function ExpandableFlowGraph({
         <button
           onClick={() => setOpen(true)}
           className="absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground opacity-70 shadow-sm transition-opacity hover:text-foreground group-hover:opacity-100"
-          title="放大查看"
+          title={locale === "zh" ? "放大查看" : "Expand"}
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -288,6 +293,7 @@ function FullscreenFlow({
   subtitle?: string;
   onClose: () => void;
 }) {
+  const { locale } = useT();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -322,7 +328,7 @@ function FullscreenFlow({
           <button
             onClick={onClose}
             className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-            title="关闭 (ESC)"
+            title={locale === "zh" ? "关闭 (ESC)" : "Close (ESC)"}
           >
             <X className="h-4 w-4" />
           </button>

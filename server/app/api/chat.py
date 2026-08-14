@@ -38,6 +38,9 @@ async def chat_turn(
     agent_id: str = Form(...),
     message: str = Form(...),
     history: str = Form("[]"),
+    audience_level: str | None = Form(None),
+    conversation_id: str | None = Form(None),
+    locale: str | None = Form(None),
     files: list[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
 ) -> ChatTurnOut:
@@ -79,28 +82,41 @@ async def chat_turn(
         saved_paths.append(f".repo-assistant/uploads/{fname}")
 
     session = await chat_svc.start_chat_turn(
-        db, repo, agent, history_list, message, image_paths=saved_paths or None
+        db,
+        repo,
+        agent,
+        history_list,
+        message,
+        image_paths=saved_paths or None,
+        audience_level=audience_level,
+        conversation_id=conversation_id,
+        locale=locale,
     )
     return ChatTurnOut(session_id=session.id)
 
 
 @router.get("/repos/{repo_id}/chat/messages")
-def get_chat_messages(repo_id: str, db: Session = Depends(get_db)) -> dict:
-    """Full chat history for a repo — user turns + assistant responses (with
-    segments already reconstructed from agent_events).
-    """
+def get_chat_messages(
+    repo_id: str,
+    conversation_id: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Full chat history for a repo (optionally filtered to one conversation)."""
     repo = db.get(Repo, repo_id)
     if not repo:
         raise HTTPException(404, "repo not found")
-    return {"messages": chat_history.load_messages(db, repo_id)}
+    return {"messages": chat_history.load_messages(db, repo_id, conversation_id)}
 
 
 @router.delete("/repos/{repo_id}/chat/messages", status_code=204)
-def clear_chat_messages(repo_id: str, db: Session = Depends(get_db)) -> None:
-    """Clear chat history for a repo. Does NOT delete the underlying
-    AgentSession / AgentEvent rows (those may be referenced by sync_history
-    or the analysis panel)."""
+def clear_chat_messages(
+    repo_id: str,
+    conversation_id: str | None = None,
+    db: Session = Depends(get_db),
+) -> None:
+    """Clear chat history for a repo (optionally scoped to one conversation).
+    Does NOT delete the underlying AgentSession / AgentEvent rows."""
     repo = db.get(Repo, repo_id)
     if not repo:
         raise HTTPException(404, "repo not found")
-    chat_history.clear_messages(db, repo_id)
+    chat_history.clear_messages(db, repo_id, conversation_id)

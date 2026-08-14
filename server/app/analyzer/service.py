@@ -43,6 +43,9 @@ async def start_analysis(
     repo: Repo,
     agent: AgentConfig,
     sections: list[str] | None = None,
+    *,
+    audience_level: str | None = None,
+    locale: str | None = None,
 ) -> RepoAnalysis:
     """Kick off a new analysis. Returns the RepoAnalysis row immediately;
     the background task will populate it when the agent finishes.
@@ -85,6 +88,8 @@ async def start_analysis(
         repo_path=repo.path,
         default_branch=repo.default_branch,
         sections=sections,
+        audience_level=audience_level,
+        locale=locale,
     )
 
     try:
@@ -102,16 +107,25 @@ async def start_analysis(
     db.commit()
 
     # Persist a chat message pair so the analysis run shows up in the chat
-    # history panel and survives refresh.
+    # history panel and survives refresh. Analyses land in whichever
+    # conversation is currently active for this repo.
     try:
         from app.chat import history as chat_history
-        section_hint = (
-            f"（{ '、'.join(sections) }）" if sections else ""
-        )
+        is_zh = (locale or "").lower().startswith("zh")
+        if is_zh:
+            section_hint = (
+                f"（{ '、'.join(sections) }）" if sections else ""
+            )
+            label = f"🔍 分析仓库架构{section_hint} · {repo.name}"
+        else:
+            section_hint = f" ({', '.join(sections)})" if sections else ""
+            label = f"🔍 Analyzing architecture{section_hint} · {repo.name}"
+        conv = chat_history.get_or_create_active(db, repo.id)
         chat_history.append_pair(
             db,
             repo.id,
-            f"🔍 分析仓库架构{section_hint} · {repo.name}",
+            conv.id,
+            label,
             session.id,
             kind="analysis",
         )
@@ -197,11 +211,11 @@ async def _finalize(
         if parsed is None:
             analysis.status = "failed"
             if session.status == "cancelled":
-                analysis.error = "分析已取消"
+                analysis.error = "Analysis cancelled"
             elif session.status == "failed":
-                analysis.error = "agent 会话失败（可能是 CLI 认证/网络问题）"
+                analysis.error = "Agent session failed (check CLI auth / network)"
             else:
-                analysis.error = "agent 未能输出有效的 <ANALYSIS>...</ANALYSIS> JSON 块"
+                analysis.error = "Agent did not emit a valid <ANALYSIS>...</ANALYSIS> JSON block"
             analysis.ended_at = datetime.utcnow()
             db.commit()
             _cleanup_working_tree(repo, prior_snapshot)
@@ -211,7 +225,9 @@ async def _finalize(
         # `sections is None`). Unspecified sections stay NULL on this row,
         # and `latest_analysis` will surface the latest non-null value from
         # a previous row for those.
-        wanted = set(sections) if sections else {"domains", "concepts", "directories", "flows"}
+        wanted = set(sections) if sections else {"overview", "domains", "concepts", "directories", "flows"}
+        if "overview" in wanted:
+            analysis.overview_json = parsed.get("overview") or None
         if "domains" in wanted:
             analysis.domains_json = {
                 "domains": parsed.get("domains", []),
