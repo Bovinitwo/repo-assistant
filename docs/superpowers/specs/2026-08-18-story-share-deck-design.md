@@ -94,7 +94,7 @@ Uses the first analyzed data flow as the default golden path. It renders a verti
 
 ### 7. Code reading path
 
-Combines up to three architecture entry points with up to three important directories. It gives a numbered starting order and explains what the reader will learn at each stop. Absolute local paths never appear; only repository-relative paths already present in the analysis are used.
+Combines architecture entry points and important directories into at most three reading stops. It gives a numbered starting order and explains what the reader will learn at each stop. Absolute local paths never appear; only repository-relative paths already present in the analysis are used.
 
 ### 8. Surprising findings
 
