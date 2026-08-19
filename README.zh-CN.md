@@ -81,7 +81,12 @@ Repo Assistant **不管理任何 API 凭证**。认证由 CLI 自己负责 —�
 git clone https://github.com/OWNER/REPO.git repo-assistant
 cd repo-assistant
 
-# 一键启动
+# 后台启动、重启、停止
+./start.sh
+./restart.sh
+./stop.sh
+
+# 前台模式（Ctrl+C 同时停止前后端）
 ./scripts/dev.sh
 
 # 或者分开启动：
@@ -93,6 +98,9 @@ cd web && npm install && npm run dev
 ```
 
 浏览器打开 <http://localhost:26767>，点击"添加仓库"，指向一个本地仓库即可。在首页可以随时把界面从 English 切到 简体中文。
+
+后台日志写入 `.run/logs/backend.log` 和 `.run/logs/frontend.log`。脚本使用后端
+端口 `16767` 和前端端口 `26767`。
 
 ---
 

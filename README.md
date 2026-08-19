@@ -81,7 +81,12 @@ Repo Assistant **does not manage API credentials**. Authentication is the CLI's 
 git clone https://github.com/OWNER/REPO.git repo-assistant
 cd repo-assistant
 
-# one-line dev script
+# background lifecycle
+./start.sh
+./restart.sh
+./stop.sh
+
+# foreground mode (Ctrl+C stops both services)
 ./scripts/dev.sh
 
 # or start the two services yourself:
@@ -93,6 +98,9 @@ cd web && npm install && npm run dev
 ```
 
 Open <http://localhost:26767>, click **Add repo**, and point it at a local repository. On the landing page you can switch the UI language from English to 简体中文.
+
+Background logs are written to `.run/logs/backend.log` and `.run/logs/frontend.log`.
+The scripts use backend port `16767` and frontend port `26767`.
 
 ---
 

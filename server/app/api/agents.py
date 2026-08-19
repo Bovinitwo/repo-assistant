@@ -28,19 +28,38 @@ class AgentInfo(BaseModel):
     display_name: str
     command: str
     parser: str
+    is_default: bool
+
+
+def _agent_info(agent: agent_cfg.AgentConfig) -> AgentInfo:
+    return AgentInfo(
+        id=agent.id,
+        display_name=agent.display_name,
+        command=agent.command,
+        parser=agent.parser,
+        is_default=agent.id == agent_cfg.get_default_agent_id(),
+    )
 
 
 @router.get("/agents", response_model=list[AgentInfo])
 def list_agents() -> list[AgentInfo]:
-    return [
-        AgentInfo(
-            id=a.id,
-            display_name=a.display_name,
-            command=a.command,
-            parser=a.parser,
-        )
-        for a in agent_cfg.list_agents()
-    ]
+    return [_agent_info(agent) for agent in agent_cfg.list_agents()]
+
+
+class SetDefaultAgentBody(BaseModel):
+    agent_id: str
+
+
+@router.put("/agents/default", response_model=AgentInfo)
+def set_default_agent(body: SetDefaultAgentBody) -> AgentInfo:
+    try:
+        agent_cfg.set_default_agent(body.agent_id)
+    except KeyError:
+        raise HTTPException(404, f"unknown agent: {body.agent_id}")
+    agent = agent_cfg.get_agent(body.agent_id)
+    if agent is None:  # Defensive: configuration changed between the two reads.
+        raise HTTPException(404, f"unknown agent: {body.agent_id}")
+    return _agent_info(agent)
 
 
 class UpdateAgentBody(BaseModel):
@@ -53,12 +72,7 @@ def update_agent(agent_id: str, body: UpdateAgentBody) -> AgentInfo:
         updated = agent_cfg.update_agent(agent_id, body.command.strip())
     except KeyError:
         raise HTTPException(404, f"unknown agent: {agent_id}")
-    return AgentInfo(
-        id=updated.id,
-        display_name=updated.display_name,
-        command=updated.command,
-        parser=updated.parser,
-    )
+    return _agent_info(updated)
 
 
 class AgentTestBody(BaseModel):
@@ -358,5 +372,3 @@ def repo_agent_diff(repo_id: str, base_sha: str | None = None, db: Session = Dep
         return {"base_sha": base, "diff": git_svc.diff_since(repo.path, base)}
     except git_svc.GitError as e:
         raise HTTPException(500, str(e))
-
-

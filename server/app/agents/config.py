@@ -64,6 +64,11 @@ def _shq(s: str) -> str:
 def save_agents(agents: dict[str, AgentConfig], path: Path = AGENTS_CONFIG_PATH) -> None:
     """Write config back to disk and invalidate the cache."""
     payload = {"agents": [asdict(a) for a in agents.values()]}
+    if path.exists():
+        existing = yaml.safe_load(path.read_text()) or {}
+        default_agent_id = existing.get("default_agent_id")
+        if default_agent_id in agents:
+            payload["default_agent_id"] = default_agent_id
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False))
     load_agents.cache_clear()
@@ -91,3 +96,26 @@ def get_agent(agent_id: str) -> AgentConfig | None:
 
 def list_agents() -> list[AgentConfig]:
     return list(load_agents().values())
+
+
+def get_default_agent_id(path: Path = AGENTS_CONFIG_PATH) -> str | None:
+    agents = load_agents(path)
+    if not agents:
+        return None
+    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    configured = (data or {}).get("default_agent_id")
+    return configured if configured in agents else next(iter(agents))
+
+
+def set_default_agent(agent_id: str, path: Path = AGENTS_CONFIG_PATH) -> str:
+    agents = load_agents(path)
+    if agent_id not in agents:
+        raise KeyError(agent_id)
+    payload = {
+        "default_agent_id": agent_id,
+        "agents": [asdict(agent) for agent in agents.values()],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False))
+    load_agents.cache_clear()
+    return agent_id

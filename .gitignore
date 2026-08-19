@@ -30,3 +30,5 @@ data/
 
 # Agent runtime artifacts
 .repo-assistant/
+.run/
+.superpowers/

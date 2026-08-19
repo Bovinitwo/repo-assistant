@@ -2,17 +2,15 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { api, ApiError, RepoSummary, displayError } from "@/lib/api";
+import { api, RepoSummary, displayError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { SyncPanel } from "@/components/sync-panel";
 import { ArchitecturePanel } from "@/components/architecture-panel";
 import { ChatPanel } from "@/components/chat-panel";
 import { BranchSelector } from "@/components/branch-selector";
 import { LanguageSwitcher } from "@/components/language-switcher";
-import { formatTime } from "@/lib/utils";
+import { RepoUpdateControl } from "@/components/repo-update-control";
 import { useT } from "@/lib/i18n";
 import { ArrowLeft, Trash2 } from "lucide-react";
 
@@ -23,8 +21,6 @@ export default function RepoDetailPage() {
   const { t } = useT();
 
   const [repo, setRepo] = useState<RepoSummary | null>(null);
-  const [syncHistory, setSyncHistory] = useState<any[]>([]);
-  const [tab, setTab] = useState("architecture");
   const [error, setError] = useState<string | null>(null);
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [chatPrefill, setChatPrefill] = useState<{
@@ -90,14 +86,14 @@ export default function RepoDetailPage() {
     });
   }
 
+  async function fetchRepoMetadata() {
+    const r = await api.getRepo(id);
+    setRepo(r);
+  }
+
   async function refresh() {
     try {
-      const [r, h] = await Promise.all([
-        api.getRepo(id),
-        api.syncHistory(id),
-      ]);
-      setRepo(r);
-      setSyncHistory(h.items);
+      await fetchRepoMetadata();
     } catch (e) {
       setError(displayError(e));
     }
@@ -178,11 +174,13 @@ export default function RepoDetailPage() {
         </Button>
       </header>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="architecture">{t("repo.tab_architecture")}</TabsTrigger>
-          <TabsTrigger value="sync">{t("repo.tab_sync")}</TabsTrigger>
-        </TabsList>
+      <Tabs value="architecture" onValueChange={() => {}}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="architecture">{t("repo.tab_architecture")}</TabsTrigger>
+          </TabsList>
+          <RepoUpdateControl repo={repo} onUpdated={fetchRepoMetadata} />
+        </div>
 
         <TabsContent value="architecture">
           <ArchitecturePanel
@@ -191,48 +189,6 @@ export default function RepoDetailPage() {
             onStreamSession={streamInChat}
             favoritesRefreshKey={favoritesRefreshKey}
           />
-        </TabsContent>
-
-        <TabsContent value="sync">
-          <SyncPanel repo={repo} onSynced={refresh} />
-          <Card>
-            <CardContent className="p-5">
-              <h3 className="mb-3 text-sm font-semibold">{t("repo.timeline_title")}</h3>
-              {syncHistory.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("repo.timeline_empty")}</p>
-              ) : (
-                <ul className="space-y-2">
-                  {syncHistory.map((h) => (
-                    <li key={h.id} className="rounded-md border border-border p-3 text-xs">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant={h.source === "agent_session" ? "warning" : "outline"}
-                          >
-                            {h.source === "agent_session"
-                              ? t("repo.timeline_agent")
-                              : t("repo.timeline_manual")}
-                          </Badge>
-                          <span className="font-mono text-muted-foreground">
-                            {h.from_sha?.slice(0, 8)} → {h.to_sha.slice(0, 8)}
-                          </span>
-                          <span>{t("repo.timeline_commits", { n: h.commit_count })}</span>
-                        </div>
-                        <span className="text-muted-foreground">
-                          {formatTime(h.synced_at)}
-                        </span>
-                      </div>
-                      {h.changed_files?.length > 0 && (
-                        <p className="mt-1 text-muted-foreground">
-                          {t("repo.timeline_changed_files", { n: h.changed_files.length })}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
         </TabsContent>
       </Tabs>
       </main>

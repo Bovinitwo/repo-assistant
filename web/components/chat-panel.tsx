@@ -2,7 +2,6 @@
 import * as React from "react";
 import { useCallback, useEffect, useRef, useState, createContext, useContext } from "react";
 import {
-  AgentInfo,
   api,
   ApiError,
   Conversation,
@@ -29,11 +28,17 @@ import {
   PinOff,
   Pencil,
   X,
+  Check,
 } from "lucide-react";
 import { MarkdownBlock } from "@/components/markdown-block";
 import { ExpandableFlow } from "@/components/expandable-flow";
 import type { DataFlow } from "@/lib/api";
 import { useT, type Locale } from "@/lib/i18n";
+import {
+  deriveAnalysisProgress,
+  deriveAnalysisTokenUsage,
+} from "@/lib/analysis-progress";
+import { parseApiDate } from "@/lib/api-time";
 
 /** Context so nested FlowBlock renderings can trigger "save to favorites"
  *  without prop-drilling through TextSegment / MessageBubble. */
@@ -134,6 +139,9 @@ interface Msg {
    *  agent's SSE (e.g. couldn't parse the <ANALYSIS> JSON), the error
    *  is surfaced onto this message. */
   kind?: "chat" | "analysis";
+  analysisStartedAt?: number;
+  analysisText?: string;
+  analysisToolResultChars?: number;
 }
 
 export function ChatPanel({
@@ -166,7 +174,6 @@ export function ChatPanel({
   onFavoriteAdded?: () => void;
 }) {
   const { locale } = useT();
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
@@ -230,12 +237,29 @@ export function ChatPanel({
         }
         const status = m.session_status;
         const isRunning = status === "running" || status === "pending";
+        const kind = (m.kind === "analysis" ? "analysis" : "chat") as "chat" | "analysis";
+        const segments = (m.segments || []) as Segment[];
         return {
           role: "assistant",
-          segments: (m.segments || []) as any,
+          segments,
           done: !isRunning,
+          error:
+            kind === "analysis" && status === "failed"
+              ? locale === "zh"
+                ? "分析失败"
+                : "Analysis failed"
+              : undefined,
           sessionId: m.session_id,
-          kind: (m.kind === "analysis" ? "analysis" : "chat") as "chat" | "analysis",
+          kind,
+          analysisStartedAt: isRunning ? parseApiDate(m.created_at).getTime() : undefined,
+          analysisText:
+            kind === "analysis"
+              ? segments
+                  .filter((segment): segment is Extract<Segment, { kind: "text" }> => segment.kind === "text")
+                  .map((segment) => segment.text)
+                  .join("")
+              : undefined,
+          analysisToolResultChars: kind === "analysis" ? 0 : undefined,
         };
       });
       setMessages(hydrated);
@@ -252,8 +276,8 @@ export function ChatPanel({
 
   useEffect(() => {
     api.listAgents().then((list) => {
-      setAgents(list);
-      if (list[0]) setSelectedAgent((cur) => cur || list[0].id);
+      const selected = list.find((agent) => agent.is_default) || list[0];
+      if (selected) setSelectedAgent(selected.id);
     });
     // Fetch conversations for the repo. Pick the most recent as active;
     // if the repo has none (fresh install, unlikely because backfill
@@ -345,6 +369,9 @@ export function ChatPanel({
       role: "assistant",
       segments: [],
       kind: "analysis",
+      analysisStartedAt: Date.now(),
+      analysisText: "",
+      analysisToolResultChars: 0,
     };
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setSending(true);
@@ -364,6 +391,9 @@ export function ChatPanel({
 
   function appendText(chunk: string) {
     updateLastAssistant((m) => {
+      if (m.kind === "analysis") {
+        return { ...m, analysisText: (m.analysisText || "") + chunk };
+      }
       const segs = m.segments;
       const last = segs[segs.length - 1];
       if (last && last.kind === "text") {
@@ -376,10 +406,23 @@ export function ChatPanel({
   }
 
   function appendTool(tool: string, input?: any) {
-    updateLastAssistant((m) => ({
-      ...m,
-      segments: [...m.segments, { kind: "tool", tool, input }],
-    }));
+    updateLastAssistant((m) =>
+      m.kind === "analysis"
+        ? m
+        : { ...m, segments: [...m.segments, { kind: "tool", tool, input }] }
+    );
+  }
+
+  function appendToolResult(output: string) {
+    updateLastAssistant((m) =>
+      m.kind === "analysis"
+        ? {
+            ...m,
+            analysisToolResultChars:
+              (m.analysisToolResultChars || 0) + output.length,
+          }
+        : m
+    );
   }
 
   function subscribeStream(sessionId: string, sinceSeq?: number) {
@@ -406,13 +449,22 @@ export function ChatPanel({
         updateLastAssistant((m) => ({ ...m, error: ev.message || "error" }));
       } catch {}
     };
+    const onToolResult = (e: MessageEvent) => {
+      try {
+        const ev = JSON.parse(e.data);
+        if (typeof ev.output === "string") appendToolResult(ev.output);
+      } catch {}
+    };
     const onFinish = () => {
-      updateLastAssistant((m) => ({ ...m, done: true }));
+      updateLastAssistant((m) =>
+        m.kind === "analysis" ? m : { ...m, done: true }
+      );
     };
 
     es.addEventListener("text", onText as any);
     es.addEventListener("message", onText as any);
     es.addEventListener("tool_use", onTool as any);
+    es.addEventListener("tool_result", onToolResult as any);
     es.addEventListener("error", onError as any);
     es.addEventListener("finish", onFinish as any);
     es.addEventListener("done", () => {
@@ -426,7 +478,7 @@ export function ChatPanel({
       // <ANALYSIS>…</ANALYSIS> block, so `_finalize` marks the analysis
       // row as failed. That failure isn't in the event stream, so we
       // poll for it once the stream closes and decorate the message.
-      checkAnalysisFailurePostStream();
+      checkAnalysisPostStream();
     });
   }
 
@@ -435,7 +487,7 @@ export function ChatPanel({
    *  the assistant message. Chat turns (kind='chat') don't have this
    *  post-stream failure mode so we skip. */
   const branchKeyForCheck = repo.current_branch || repo.default_branch || "";
-  async function checkAnalysisFailurePostStream() {
+  async function checkAnalysisPostStream() {
     // Snapshot current state via a functional setState so we don't
     // race with in-flight updates.
     let shouldCheck = false;
@@ -448,16 +500,24 @@ export function ChatPanel({
     });
     if (!shouldCheck || !branchKeyForCheck) return;
     try {
-      const a = await api.latestAnalysis(repo.id, branchKeyForCheck);
-      if (a && a.status === "failed" && a.error) {
-        updateLastAssistant((m) => ({
-          ...m,
-          error:
-            locale === "zh"
-              ? `分析失败：${a.error}`
-              : `Analysis failed: ${a.error}`,
-        }));
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const a = await api.latestAnalysis(repo.id, branchKeyForCheck);
+        if (a && a.status !== "running" && a.status !== "pending") {
+          updateLastAssistant((m) => ({
+            ...m,
+            done: true,
+            error:
+              a.status === "failed"
+                ? locale === "zh"
+                  ? `分析失败：${a.error || "未知错误"}`
+                  : `Analysis failed: ${a.error || "Unknown error"}`
+                : undefined,
+          }));
+          return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 300));
       }
+      updateLastAssistant((m) => ({ ...m, done: true }));
     } catch {
       // ignore — the left card also shows the failure
     }
@@ -799,25 +859,6 @@ export function ChatPanel({
         )}
       </header>
 
-      <div className="border-b border-border px-4 py-2">
-        <div className="flex flex-wrap gap-1">
-          {agents.map((a) => (
-            <button
-              key={a.id}
-              onClick={() => setSelectedAgent(a.id)}
-              disabled={sending}
-              className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
-                selectedAgent === a.id
-                  ? "border-primary bg-primary/5 text-primary"
-                  : "border-border text-muted-foreground hover:bg-muted"
-              } ${sending ? "cursor-not-allowed opacity-50" : ""}`}
-            >
-              {a.display_name}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <div className="relative flex-1 overflow-hidden" style={{ overflowAnchor: "none" }}>
         <div
           ref={scrollRef}
@@ -936,6 +977,9 @@ export function ChatPanel({
 
 function MessageBubbleImpl({ m }: { m: Msg }) {
   const isUser = m.role === "user";
+  if (!isUser && m.kind === "analysis") {
+    return <AnalysisProgressCard m={m} />;
+  }
   const hasContent = m.segments.length > 0;
   const showFavoriteAction =
     !isUser && m.done && hasContent && !m.error;
@@ -989,6 +1033,147 @@ function MessageBubbleImpl({ m }: { m: Msg }) {
  *  streaming assistant message, leaving earlier messages referentially stable
  *  — so shallow-equal React.memo skips them entirely. */
 const MessageBubble = React.memo(MessageBubbleImpl);
+
+const ANALYSIS_TIMELINE = [
+  {
+    zh: ["扫描仓库结构", "识别入口与主要模块"],
+    en: ["Scan repository structure", "Identify entry points and major modules"],
+  },
+  {
+    zh: ["划分服务领域", "建立领域边界和依赖"],
+    en: ["Map service domains", "Establish boundaries and dependencies"],
+  },
+  {
+    zh: ["提取核心概念", "关联类型、接口与服务"],
+    en: ["Extract core concepts", "Connect types, interfaces, and services"],
+  },
+  {
+    zh: ["还原关键数据流", "梳理端到端运行路径"],
+    en: ["Restore key data flows", "Trace end-to-end runtime paths"],
+  },
+  {
+    zh: ["生成可视化结果", "整理并校验最终架构视图"],
+    en: ["Generate visual results", "Assemble and validate architecture views"],
+  },
+] as const;
+
+function AnalysisProgressCard({ m }: { m: Msg }) {
+  const { locale } = useT();
+  const [now, setNow] = useState(Date.now());
+  const startedAt = m.analysisStartedAt;
+
+  useEffect(() => {
+    if (m.done) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [m.done]);
+
+  const elapsedSeconds = startedAt
+    ? Math.max(0, Math.floor((now - startedAt) / 1000))
+    : 0;
+  const progress = deriveAnalysisProgress({
+    text: m.analysisText || "",
+    elapsedSeconds,
+    done: !!m.done && !m.error,
+  });
+  const usage = deriveAnalysisTokenUsage({
+    text: m.analysisText || "",
+    toolResultChars: m.analysisToolResultChars || 0,
+    done: !!m.done,
+  });
+  const current = ANALYSIS_TIMELINE[progress.stage - 1][locale === "zh" ? "zh" : "en"];
+  const elapsed = startedAt
+    ? `${String(Math.floor(elapsedSeconds / 60)).padStart(2, "0")}:${String(
+        elapsedSeconds % 60
+      ).padStart(2, "0")}`
+    : locale === "zh"
+    ? "已结束"
+    : "Finished";
+  const formatTokens = (tokens: number) =>
+    tokens >= 1000
+      ? `${(tokens / 1000).toFixed(tokens >= 10000 ? 0 : 1)}k`
+      : tokens.toLocaleString();
+
+  return (
+    <div className="rounded-xl border border-primary/30 bg-background shadow-sm">
+      <div className="flex items-center border-b border-border px-4 py-3">
+        <span className="mr-2 h-2.5 w-2.5 rounded-full bg-primary shadow-[0_0_0_5px_rgba(99,91,230,0.12)]" />
+        <strong className="text-sm">{locale === "zh" ? "架构分析" : "Architecture analysis"}</strong>
+        <span className="ml-auto font-mono text-xs text-muted-foreground">{elapsed}</span>
+      </div>
+      <div className="p-4">
+        <p className="text-xs font-semibold text-primary">
+          {locale === "zh" ? "当前阶段" : "Current stage"} · {progress.stage} / 5
+        </p>
+        <h3 className="mt-1 text-lg font-bold">{current[0]}</h3>
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className="rounded-lg bg-muted/60 px-3 py-2">
+            <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+              {locale === "zh" ? "输入 tokens" : "Input tokens"}
+            </p>
+            <p className="mt-0.5 font-mono text-base font-semibold tabular-nums">
+              ≈ {formatTokens(usage.inputTokens)}
+            </p>
+          </div>
+          <div className="rounded-lg bg-primary/5 px-3 py-2">
+            <p className="text-[10px] uppercase tracking-wide text-primary">
+              {locale === "zh" ? "输出 tokens" : "Output tokens"}
+            </p>
+            <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-primary">
+              ≈ {formatTokens(usage.outputTokens)}
+            </p>
+          </div>
+        </div>
+        <p className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          {!m.done && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}
+          {m.done
+            ? usage.exact
+              ? locale === "zh"
+                ? "已按 CLI 总 token 数校准"
+                : "Calibrated to the CLI token total"
+              : locale === "zh"
+              ? "分析完成 · token 数为估算值"
+              : "Analysis complete · token counts are estimated"
+            : locale === "zh"
+            ? "持续接收模型活动 · token 数为实时估算"
+            : "Receiving model activity · live token estimate"}
+        </p>
+        <div className="mt-4 divide-y divide-border">
+          {ANALYSIS_TIMELINE.map((labels, index) => {
+            const number = index + 1;
+            const done = m.done && !m.error ? true : number < progress.stage;
+            const active = !m.done && number === progress.stage;
+            const text = labels[locale === "zh" ? "zh" : "en"];
+            return (
+              <div key={number} className="flex gap-3 py-3 first:pt-1 last:pb-1">
+                <span
+                  className={`flex h-6 w-6 flex-none items-center justify-center rounded-full text-[11px] font-bold ${
+                    done
+                      ? "bg-emerald-100 text-emerald-700"
+                      : active
+                      ? "bg-primary/10 text-primary"
+                      : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {done ? <Check className="h-3.5 w-3.5" /> : number}
+                </span>
+                <div>
+                  <strong className={`text-xs ${active ? "text-foreground" : ""}`}>{text[0]}</strong>
+                  {(done || active) && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">{text[1]}</p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {m.error && (
+          <div className="mt-3 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{m.error}</div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** Render a text chunk with several structured blocks recognized:
  *  - `<ANALYSIS>...</ANALYSIS>`     → collapsed pill (analyzer JSON, too noisy)

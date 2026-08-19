@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import {
-  AgentInfo,
   AgentSession,
   api,
   ApiError,
@@ -36,7 +35,6 @@ export function AgentPanel({
   repo: RepoSummary;
   onCommitted: () => void;
 }) {
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [task, setTask] = useState("");
   const [session, setSession] = useState<AgentSession | null>(null);
@@ -49,8 +47,8 @@ export function AgentPanel({
 
   useEffect(() => {
     api.listAgents().then((list) => {
-      setAgents(list);
-      if (list[0]) setSelectedAgent(list[0].id);
+      const selected = list.find((agent) => agent.is_default) || list[0];
+      if (selected) setSelectedAgent(selected.id);
     });
   }, []);
 
@@ -184,30 +182,6 @@ export function AgentPanel({
 
         {!session && (
           <>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Agent
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {agents.map((a) => (
-                  <button
-                    key={a.id}
-                    onClick={() => setSelectedAgent(a.id)}
-                    className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${
-                      selectedAgent === a.id
-                        ? "border-primary bg-primary/5 text-primary"
-                        : "border-border hover:bg-muted"
-                    }`}
-                  >
-                    {a.display_name}
-                    <span className="ml-1.5 font-mono text-xs text-muted-foreground">
-                      {a.command}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
                 任务描述

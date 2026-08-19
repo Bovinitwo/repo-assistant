@@ -207,7 +207,7 @@ async def _finalize(
         # split across chunks (e.g. one delta is "<A", the next is "NALYSIS>").
         text_blob = "".join(text_blob_parts)
 
-        parsed = _extract_analysis_json(text_blob)
+        parsed = _extract_analysis_json(text_blob, sections=sections)
         if parsed is None:
             analysis.status = "failed"
             if session.status == "cancelled":
@@ -274,27 +274,74 @@ def _cleanup_working_tree(repo: Repo, prior_snapshot: set[str]) -> None:
         logger.exception("failed to clean up analysis changes")
 
 
-def _extract_analysis_json(blob: str) -> dict | None:
-    m = ANALYSIS_TAG_RE.search(blob)
-    candidate = m.group(1).strip() if m else None
-    if not candidate:
+def _extract_analysis_json(
+    blob: str, sections: list[str] | None = None
+) -> dict | None:
+    """Return the newest tagged analysis that contains useful requested data.
+
+    Some CLIs echo the submitted prompt, including its valid placeholder
+    `<ANALYSIS>` example. Searching newest-first prevents that example from
+    shadowing the assistant's final result, while validation keeps a lone
+    echoed example from being reported as a successful analysis.
+    """
+    candidates = [candidate.strip() for candidate in ANALYSIS_TAG_RE.findall(blob)]
+    for candidate in reversed(candidates):
+        parsed = _parse_json_candidate(candidate)
+        if parsed is not None and _has_useful_analysis(parsed, sections):
+            return parsed
+
+    if not candidates:
         # Fallback: try to find the largest {...} block that parses
         for candidate in _brace_candidates(blob):
-            try:
-                return json.loads(candidate)
-            except json.JSONDecodeError:
-                continue
-        return None
+            parsed = _parse_json_candidate(candidate)
+            if parsed is not None and _has_useful_analysis(parsed, sections):
+                return parsed
+    return None
 
+
+def _parse_json_candidate(candidate: str) -> dict | None:
     try:
-        return json.loads(candidate)
+        parsed = json.loads(candidate)
     except json.JSONDecodeError:
         # Best effort: strip trailing commas and retry
         cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
         try:
-            return json.loads(cleaned)
+            parsed = json.loads(cleaned)
         except json.JSONDecodeError:
             return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _has_useful_analysis(parsed: dict, sections: list[str] | None) -> bool:
+    wanted = set(sections or ("overview", "domains", "concepts", "directories", "flows"))
+    minimum_items = {"domains": 3, "concepts": 5, "directories": 10, "flows": 3}
+
+    for section in wanted:
+        value = parsed.get(section)
+        if section == "overview":
+            if not isinstance(value, dict):
+                return False
+            if value.get("pitch") in (None, "", "...", "…"):
+                return False
+            if len(value.get("mental_model") or []) < 3:
+                return False
+            if len(value.get("reading_order") or []) < 5:
+                return False
+        else:
+            if not isinstance(value, list) or len(value) < minimum_items[section]:
+                return False
+            first = value[0]
+            if not isinstance(first, dict):
+                return False
+            identity_key = {
+                "domains": "id",
+                "concepts": "name",
+                "directories": "path",
+                "flows": "id",
+            }[section]
+            if first.get(identity_key) in (None, "", "...", "…"):
+                return False
+    return True
 
 
 def _brace_candidates(text: str) -> list[str]:

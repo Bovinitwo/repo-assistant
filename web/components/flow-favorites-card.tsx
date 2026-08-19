@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, FlowFavorite, displayError } from "@/lib/api";
 import { FlowGraph, FlowLegend } from "@/components/data-flow-explorer";
 import { MarkdownBlock } from "@/components/markdown-block";
 import { formatTime } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
+import { ExportCardButton } from "@/components/export-card-button";
 import {
   FileText,
   Maximize2,
@@ -21,10 +22,12 @@ import {
  *  Empty state points users at the ⭐ actions in the chat panel. */
 export function FlowFavoritesCard({
   repoId,
+  repoName,
   branch,
   refreshKey,
 }: {
   repoId: string;
+  repoName: string;
   branch: string;
   /** Bump this to force a refetch (e.g. after chat saves a new favorite). */
   refreshKey?: number;
@@ -145,6 +148,8 @@ export function FlowFavoritesCard({
       {fullscreen && (
         <FullscreenViewer
           fav={fullscreen}
+          repoName={repoName}
+          branch={branch}
           onClose={() => setFullscreen(null)}
         />
       )}
@@ -160,12 +165,17 @@ export function FlowFavoritesCard({
  *  the variable isn't set). */
 function FullscreenViewer({
   fav,
+  repoName,
+  branch,
   onClose,
 }: {
   fav: FlowFavorite;
+  repoName: string;
+  branch: string;
   onClose: () => void;
 }) {
   const { locale } = useT();
+  const exportRef = useRef<HTMLDivElement>(null);
   const isMessage = fav.kind === "message";
   const L =
     locale === "zh"
@@ -193,6 +203,7 @@ function FullscreenViewer({
       onClick={onClose}
     >
       <div
+        ref={exportRef}
         className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -218,13 +229,23 @@ function FullscreenViewer({
               {L.savedAt} {formatTime(fav.created_at)}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-            title={L.close}
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div data-export-ignore className="flex flex-shrink-0 items-center gap-2">
+            <ExportCardButton
+              targetRef={exportRef}
+              repoName={repoName}
+              branch={branch}
+              sectionTitle={fav.name}
+              sectionSlug={isMessage ? "pinned-reply" : "pinned-flow"}
+              expandScrollable={isMessage}
+            />
+            <button
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              title={L.close}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </header>
         {isMessage ? (
           <div className="flex-1 overflow-y-auto px-6 py-5 text-sm leading-relaxed">

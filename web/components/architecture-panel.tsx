@@ -1,8 +1,14 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   api,
-  AgentInfo,
   ApiError,
   RepoAnalysis,
   RepoSummary,
@@ -18,6 +24,24 @@ import { DataFlowExplorer } from "@/components/data-flow-explorer";
 import { ConceptGraph } from "@/components/concept-graph";
 import { FlowFavoritesCard } from "@/components/flow-favorites-card";
 import { OverviewCard } from "@/components/overview-card";
+import { ExportCardButton } from "@/components/export-card-button";
+import {
+  ExportAnalysisZipButton,
+  type AnalysisExportTargetRef,
+} from "@/components/export-analysis-zip-button";
+import { ArchitectureInsightsCard } from "@/components/architecture-insights-card";
+import { ShareCardExportTargets } from "@/components/share-cards/share-card-export-targets";
+import { deriveArchitectureInsights } from "@/lib/architecture-insights";
+import {
+  composeActiveAnalysis,
+  createAnalysisRequestGate,
+  startAnalysisPoller,
+} from "@/lib/analysis-run";
+import { SHARE_ANALYSIS_ZIP_TARGETS } from "@/lib/export-analysis-zip";
+import {
+  buildShareDeckModel,
+  type ShareCardKey,
+} from "@/lib/share-deck";
 import { formatTime } from "@/lib/utils";
 import { useT, type Locale } from "@/lib/i18n";
 import {
@@ -33,6 +57,7 @@ import {
   Waves,
   Star,
   MessageCircle,
+  Lightbulb,
 } from "lucide-react";
 
 const KIND_STYLES: Record<
@@ -76,6 +101,7 @@ const SECTION_LABELS: Record<Locale, Record<string, string>> = {
   en: {
     overview: "5-Minute Onboarding",
     domains: "Service Domains",
+    insights: "Architecture Key Ideas",
     concepts: "Key Concepts",
     directories: "Directory Map",
     flows: "Data Flows",
@@ -83,6 +109,7 @@ const SECTION_LABELS: Record<Locale, Record<string, string>> = {
   zh: {
     overview: "5 分钟入门",
     domains: "服务领域架构",
+    insights: "服务架构关键思想",
     concepts: "服务内部关键概念",
     directories: "关键目录结构",
     flows: "关键数据流",
@@ -101,34 +128,56 @@ export function ArchitecturePanel({
   favoritesRefreshKey?: number;
 }) {
   const { t, locale } = useT();
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [analysis, setAnalysis] = useState<RepoAnalysis | null>(null);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDirty, setErrorDirty] = useState<any | null>(null);
-  const pollRef = useRef<number | null>(null);
+  const pollRef = useRef<ReturnType<typeof startAnalysisPoller> | null>(null);
+  const requestGateRef = useRef(createAnalysisRequestGate());
+  const overviewExportRef = useRef<HTMLDivElement>(null);
+  const domainsExportRef = useRef<HTMLDivElement>(null);
+  const insightsExportRef = useRef<HTMLDivElement>(null);
+  const directoriesExportRef = useRef<HTMLDivElement>(null);
+  const flowsExportRef = useRef<HTMLDivElement>(null);
+  const conceptsExportRef = useRef<HTMLDivElement>(null);
+  const shareCardNodesRef = useRef<
+    Partial<Record<ShareCardKey, HTMLElement>>
+  >({});
 
   const branchKey = repo.current_branch || repo.default_branch || "";
+  const registerShareCardTarget = useCallback(
+    (key: ShareCardKey, node: HTMLElement | null) => {
+      if (node) shareCardNodesRef.current[key] = node;
+      else delete shareCardNodesRef.current[key];
+    },
+    [],
+  );
 
   useEffect(() => {
     api.listAgents().then((list) => {
-      setAgents(list);
-      if (list[0]) setSelectedAgent(list[0].id);
+      const selected = list.find((agent) => agent.is_default) || list[0];
+      if (selected) setSelectedAgent(selected.id);
     });
     return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      pollRef.current?.stop();
+      pollRef.current = null;
     };
   }, [repo.id]);
 
   useEffect(() => {
     setAnalysis(null);
-    if (pollRef.current) window.clearInterval(pollRef.current);
+    setStarting(false);
+    setStopping(false);
+    pollRef.current?.stop();
+    pollRef.current = null;
     if (!branchKey) return;
+    const isCurrentRequest = requestGateRef.current.next();
     api
       .latestAnalysis(repo.id, branchKey)
       .then((a) => {
+        if (!isCurrentRequest()) return;
         if (a) {
           setAnalysis(a);
           if (a.status === "running" || a.status === "pending") {
@@ -137,6 +186,7 @@ export function ArchitecturePanel({
         }
       })
       .catch(() => {});
+    return () => requestGateRef.current.invalidate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo.id, branchKey]);
 
@@ -156,25 +206,24 @@ export function ArchitecturePanel({
   }, [repo.id, branchKey]);
 
   function startPolling(analysisId: string) {
-    if (pollRef.current) window.clearInterval(pollRef.current);
-    pollRef.current = window.setInterval(async () => {
-      try {
-        const merged = await api.latestAnalysis(repo.id, branchKey);
-        if (merged) setAnalysis(merged);
-        const status = merged?.status;
-        if (status && status !== "running" && status !== "pending") {
-          if (pollRef.current) window.clearInterval(pollRef.current);
-        }
-      } catch {}
-    }, 1500);
+    pollRef.current?.stop();
+    pollRef.current = startAnalysisPoller({
+      analysisId,
+      getAnalysis: api.getAnalysis,
+      onUpdate: (active) => {
+        setAnalysis((current) => composeActiveAnalysis(active, current));
+      },
+    });
   }
 
   async function start(sections?: string[]) {
+    const isCurrentRequest = requestGateRef.current.next();
     setStarting(true);
     setError(null);
     setErrorDirty(null);
     try {
       const a = await api.startAnalysis(repo.id, selectedAgent, sections);
+      if (!isCurrentRequest()) return;
       if (a.agent_session_id && onStreamSession) {
         const label =
           sections && sections.length > 0
@@ -186,18 +235,17 @@ export function ArchitecturePanel({
             : `🔍 Analyzing architecture · ${repo.name}`;
         onStreamSession(a.agent_session_id, label);
       }
-      const merged = await api.latestAnalysis(repo.id, branchKey);
-      if (merged) setAnalysis(merged);
-      else setAnalysis(a);
+      setAnalysis((current) => composeActiveAnalysis(a, current));
       startPolling(a.id);
     } catch (e) {
+      if (!isCurrentRequest()) return;
       setError(displayError(e));
       if (e instanceof ApiError && e.detail && typeof e.detail === "object") {
         const d = e.detail as any;
         if (d.dirty) setErrorDirty(d.dirty);
       }
     } finally {
-      setStarting(false);
+      if (isCurrentRequest()) setStarting(false);
     }
   }
 
@@ -208,14 +256,19 @@ export function ArchitecturePanel({
         ? "确定停止当前分析？已产生的分析进度会丢失。"
         : "Stop the current analysis? Progress so far will be lost.";
     if (!confirm(stopMsg)) return;
+    const isCurrentRequest = requestGateRef.current.next();
     setStopping(true);
     try {
       const a = await api.cancelAnalysis(analysis.id);
-      setAnalysis(a);
+      if (!isCurrentRequest()) return;
+      pollRef.current?.stop();
+      pollRef.current = null;
+      setAnalysis((current) => composeActiveAnalysis(a, current));
     } catch (e) {
+      if (!isCurrentRequest()) return;
       setError(displayError(e));
     } finally {
-      setStopping(false);
+      if (isCurrentRequest()) setStopping(false);
     }
   }
 
@@ -224,9 +277,106 @@ export function ArchitecturePanel({
   const overview = analysis?.overview || null;
   const domains = analysis?.domains?.domains || [];
   const edges = analysis?.domains?.edges || [];
+  const architectureInsights = useMemo(
+    () => deriveArchitectureInsights(domains, edges),
+    [domains, edges],
+  );
   const concepts = analysis?.concepts?.concepts || [];
   const directories = analysis?.directories?.directories || [];
   const flows = analysis?.flows?.flows || [];
+  const allAnalysisCardsReady = Boolean(
+    overview &&
+      domains.length > 0 &&
+      directories.length > 0 &&
+      flows.length > 0 &&
+      concepts.length > 0,
+  );
+  const shareDeckModel = useMemo(
+    () =>
+      analysis && allAnalysisCardsReady
+        ? buildShareDeckModel({ repoName: repo.name, locale, analysis })
+        : null,
+    [analysis, allAnalysisCardsReady, locale, repo.name],
+  );
+  const zipExportTargets: AnalysisExportTargetRef[] = [
+    ...SHARE_ANALYSIS_ZIP_TARGETS.map(({ cardKey, zipKey }) => ({
+      key: zipKey,
+      kind: "share" as const,
+      getNode: () => shareCardNodesRef.current[cardKey] || null,
+    })),
+    {
+      key: "overview",
+      kind: "detail",
+      getNode: () => overviewExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].overview,
+        sectionSlug: "overview",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+    {
+      key: "domains",
+      kind: "detail",
+      getNode: () => domainsExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].domains,
+        sectionSlug: "service-domains",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+    {
+      key: "insights",
+      kind: "detail",
+      getNode: () => insightsExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].insights,
+        sectionSlug: "architecture-key-ideas",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+    {
+      key: "directories",
+      kind: "detail",
+      getNode: () => directoriesExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].directories,
+        sectionSlug: "directories",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+    {
+      key: "flows",
+      kind: "detail",
+      getNode: () => flowsExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].flows,
+        sectionSlug: "data-flows",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+    {
+      key: "concepts",
+      kind: "detail",
+      getNode: () => conceptsExportRef.current,
+      metadata: {
+        repoName: repo.name,
+        branch: branchKey,
+        sectionTitle: SECTION_LABELS[locale].concepts,
+        sectionSlug: "key-concepts",
+        generatedByLabel: t("export.generated_by"),
+      },
+    },
+  ];
 
   const heading = locale === "zh" ? "架构分析" : "Architecture analysis";
   const subline =
@@ -300,6 +450,12 @@ export function ArchitecturePanel({
 
   return (
     <div className="space-y-4">
+      {shareDeckModel && (
+        <ShareCardExportTargets
+          model={shareDeckModel}
+          register={registerShareCardTarget}
+        />
+      )}
       <Card>
         <CardContent className="p-5">
           <div className="flex items-start justify-between gap-4">
@@ -335,23 +491,13 @@ export function ArchitecturePanel({
               )}
             </div>
             <div className="flex flex-col items-end gap-2">
-              <div className="flex flex-wrap justify-end gap-1">
-                {agents.map((a) => (
-                  <button
-                    key={a.id}
-                    onClick={() => setSelectedAgent(a.id)}
-                    disabled={!!running}
-                    className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                      selectedAgent === a.id
-                        ? "border-primary bg-primary/5 text-primary"
-                        : "border-border hover:bg-muted"
-                    } ${running ? "cursor-not-allowed opacity-50" : ""}`}
-                  >
-                    {a.display_name}
-                  </button>
-                ))}
-              </div>
               <div className="flex flex-col gap-2 sm:flex-row">
+                <ExportAnalysisZipButton
+                  targets={zipExportTargets}
+                  repoName={repo.name}
+                  branch={branchKey}
+                  disabled={!allAnalysisCardsReady || !!running}
+                />
                 <Button
                   onClick={() => start()}
                   disabled={starting || !!running || !selectedAgent}
@@ -431,30 +577,42 @@ export function ArchitecturePanel({
       </Card>
 
       {overview && (
-        <Card>
-          <CardContent className="p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold">{SECTION_LABELS[locale].overview}</h3>
-              <span className="text-xs text-muted-foreground">
-                {overviewSubtitle}
-              </span>
-              <SectionActions
-                section="overview"
-                locale={locale}
-                disabled={!!running || !selectedAgent}
-                onRegen={() => start(["overview"])}
-                onAIEdit={() => askAIEdit("overview", overview, locale, onAskChat)}
-              />
-            </div>
-            <OverviewCard overview={overview} />
-          </CardContent>
-        </Card>
+        <div ref={overviewExportRef}>
+          <Card>
+            <CardContent className="p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold">{SECTION_LABELS[locale].overview}</h3>
+                <span className="text-xs text-muted-foreground">
+                  {overviewSubtitle}
+                </span>
+                <SectionActions
+                  section="overview"
+                  locale={locale}
+                  disabled={!!running || !selectedAgent}
+                  onRegen={() => start(["overview"])}
+                  onAIEdit={() => askAIEdit("overview", overview, locale, onAskChat)}
+                  exportButton={
+                    <ExportCardButton
+                      targetRef={overviewExportRef}
+                      repoName={repo.name}
+                      branch={branchKey}
+                      sectionTitle={SECTION_LABELS[locale].overview}
+                      sectionSlug="overview"
+                    />
+                  }
+                />
+              </div>
+              <OverviewCard overview={overview} />
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {domains.length > 0 && (
-        <Card>
-          <CardContent className="p-5">
+        <div ref={domainsExportRef}>
+          <Card>
+            <CardContent className="p-5">
             <div className="mb-3 flex items-center gap-2">
               <Boxes className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">{SECTION_LABELS[locale].domains}</h3>
@@ -472,12 +630,21 @@ export function ArchitecturePanel({
                 onAIEdit={() =>
                   askAIEdit("domains", { domains, edges }, locale, onAskChat)
                 }
+                exportButton={
+                  <ExportCardButton
+                    targetRef={domainsExportRef}
+                    repoName={repo.name}
+                    branch={branchKey}
+                    sectionTitle={SECTION_LABELS[locale].domains}
+                    sectionSlug="service-domains"
+                  />
+                }
               />
             </div>
             <div className="overflow-hidden rounded-md border border-border">
               <DomainFlow domains={domains} edges={edges} />
             </div>
-            <details className="mt-3 text-xs">
+            <details data-export-ignore className="mt-3 text-xs">
               <summary className="cursor-pointer text-muted-foreground">
                 {domainListLabel}
               </summary>
@@ -522,13 +689,43 @@ export function ArchitecturePanel({
                 ))}
               </ul>
             </details>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {domains.length > 0 && (
+        <div ref={insightsExportRef}>
+          <Card>
+            <CardContent className="p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold">
+                  {SECTION_LABELS[locale].insights}
+                </h3>
+                <div data-export-ignore className="ml-auto">
+                  <ExportCardButton
+                    targetRef={insightsExportRef}
+                    repoName={repo.name}
+                    branch={branchKey}
+                    sectionTitle={SECTION_LABELS[locale].insights}
+                    sectionSlug="architecture-key-ideas"
+                  />
+                </div>
+              </div>
+              <ArchitectureInsightsCard
+                insights={architectureInsights}
+                locale={locale}
+              />
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {directories.length > 0 && (
-        <Card>
-          <CardContent className="p-5">
+        <div ref={directoriesExportRef}>
+          <Card>
+            <CardContent className="p-5">
             <div className="mb-3 flex items-center gap-2">
               <FolderTree className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">{SECTION_LABELS[locale].directories}</h3>
@@ -542,6 +739,15 @@ export function ArchitecturePanel({
                 onAIEdit={() =>
                   askAIEdit("directories", { directories }, locale, onAskChat)
                 }
+                exportButton={
+                  <ExportCardButton
+                    targetRef={directoriesExportRef}
+                    repoName={repo.name}
+                    branch={branchKey}
+                    sectionTitle={SECTION_LABELS[locale].directories}
+                    sectionSlug="directories"
+                  />
+                }
               />
             </div>
             <DirectoryExplorer
@@ -551,13 +757,15 @@ export function ArchitecturePanel({
               branch={branchKey}
               agentId={selectedAgent}
             />
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {flows.length > 0 && (
-        <Card>
-          <CardContent className="p-5">
+        <div ref={flowsExportRef}>
+          <Card>
+            <CardContent className="p-5">
             <div className="mb-3 flex items-center gap-2">
               <Waves className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">{SECTION_LABELS[locale].flows}</h3>
@@ -569,16 +777,27 @@ export function ArchitecturePanel({
                 disabled={!!running || !selectedAgent}
                 onRegen={() => start(["flows"])}
                 onAIEdit={() => askAIEdit("flows", { flows }, locale, onAskChat)}
+                exportButton={
+                  <ExportCardButton
+                    targetRef={flowsExportRef}
+                    repoName={repo.name}
+                    branch={branchKey}
+                    sectionTitle={SECTION_LABELS[locale].flows}
+                    sectionSlug="data-flows"
+                  />
+                }
               />
             </div>
             <DataFlowExplorer flows={flows} />
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {concepts.length > 0 && (
-        <Card>
-          <CardContent className="p-5">
+        <div ref={conceptsExportRef}>
+          <Card>
+            <CardContent className="p-5">
             <div className="mb-3 flex items-center gap-2">
               <FileCode className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">{SECTION_LABELS[locale].concepts}</h3>
@@ -592,6 +811,15 @@ export function ArchitecturePanel({
                 onAIEdit={() =>
                   askAIEdit("concepts", { concepts }, locale, onAskChat)
                 }
+                exportButton={
+                  <ExportCardButton
+                    targetRef={conceptsExportRef}
+                    repoName={repo.name}
+                    branch={branchKey}
+                    sectionTitle={SECTION_LABELS[locale].concepts}
+                    sectionSlug="key-concepts"
+                  />
+                }
               />
             </div>
             <ConceptGraph
@@ -600,8 +828,9 @@ export function ArchitecturePanel({
               branch={branchKey}
               agentId={selectedAgent}
             />
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {!analysis && !starting && (
@@ -624,6 +853,7 @@ export function ArchitecturePanel({
           </div>
           <FlowFavoritesCard
             repoId={repo.id}
+            repoName={repo.name}
             branch={branchKey}
             refreshKey={favoritesRefreshKey}
           />
@@ -669,12 +899,14 @@ function SectionActions({
   disabled,
   onRegen,
   onAIEdit,
+  exportButton,
 }: {
   section: string;
   locale: Locale;
   disabled?: boolean;
   onRegen: () => void;
   onAIEdit: () => void;
+  exportButton?: ReactNode;
 }) {
   const label = SECTION_LABELS[locale][section] || section;
   const title =
@@ -683,7 +915,8 @@ function SectionActions({
       : `Send "${label}" to chat, describe the change in plain English, and the AI will propose a patch for you to review`;
   const btn = locale === "zh" ? "让 AI 帮我改" : "Ask AI to edit";
   return (
-    <div className="ml-auto flex items-center gap-1">
+    <div data-export-ignore className="ml-auto flex items-center gap-1">
+      {exportButton}
       <button
         onClick={onAIEdit}
         title={title}

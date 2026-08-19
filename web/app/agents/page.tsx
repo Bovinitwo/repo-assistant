@@ -27,6 +27,11 @@ export default function AgentsPage() {
     refresh();
   }, []);
 
+  async function setDefault(agentId: string) {
+    await api.setDefaultAgent(agentId);
+    await refresh();
+  }
+
   const subtitle =
     locale === "zh" ? (
       <>
@@ -69,7 +74,12 @@ export default function AgentsPage() {
       ) : (
         <div className="space-y-4">
           {agents.map((a) => (
-            <AgentCard key={a.id} agent={a} onSaved={refresh} />
+            <AgentCard
+              key={a.id}
+              agent={a}
+              onSaved={refresh}
+              onSetDefault={setDefault}
+            />
           ))}
         </div>
       )}
@@ -80,15 +90,18 @@ export default function AgentsPage() {
 function AgentCard({
   agent,
   onSaved,
+  onSetDefault,
 }: {
   agent: AgentInfo;
   onSaved: () => void;
+  onSetDefault: (agentId: string) => Promise<void>;
 }) {
   const { locale } = useT();
   const [command, setCommand] = useState(agent.command);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedTick, setSavedTick] = useState(false);
+  const [settingDefault, setSettingDefault] = useState(false);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AgentTestResult | null>(null);
@@ -134,6 +147,18 @@ function AgentCard({
       });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function setDefault() {
+    setSettingDefault(true);
+    setSaveError(null);
+    try {
+      await onSetDefault(agent.id);
+    } catch (e) {
+      setSaveError(displayError(e));
+    } finally {
+      setSettingDefault(false);
     }
   }
 
@@ -195,6 +220,16 @@ function AgentCard({
               </span>
             </div>
           </div>
+          {agent.is_default ? (
+            <Badge variant="success">
+              {locale === "zh" ? "当前默认" : "Current default"}
+            </Badge>
+          ) : (
+            <Button variant="outline" onClick={setDefault} disabled={settingDefault}>
+              {settingDefault && <Loader2 className="h-4 w-4 animate-spin" />}
+              {locale === "zh" ? "设为默认" : "Set as default"}
+            </Button>
+          )}
         </div>
 
         <div>

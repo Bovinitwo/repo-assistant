@@ -104,6 +104,7 @@ export interface AgentInfo {
   display_name: string;
   command: string;
   parser: string;
+  is_default: boolean;
 }
 
 export interface AgentTestResult {
@@ -379,6 +380,8 @@ export const api = {
   listAgents: () => req<AgentInfo[]>("GET", "/api/agents"),
   updateAgent: (id: string, command: string) =>
     req<AgentInfo>("PUT", `/api/agents/${id}`, { command }),
+  setDefaultAgent: (agent_id: string) =>
+    req<AgentInfo>("PUT", "/api/agents/default", { agent_id }),
   testAgent: (id: string, task?: string) =>
     req<AgentTestResult>("POST", `/api/agents/${id}/test`, task ? { task } : {}),
   startSession: (repoId: string, agent_id: string, task: string) =>
